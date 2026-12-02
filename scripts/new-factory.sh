@@ -68,7 +68,7 @@ printf '        gh repo create、標籤、分支保護、CI 骨架\n'
 printf '        標籤清單見腳手架的 docs/factory.md 5.3。名稱定死，不要改\n'
 printf '第 3 站 接合約。預覽跑在 CI 的一次性容器裡，見 docs/factory.md 2.1\n'
 printf '第 4 站 寫三份宣告。contract、checks、factory\n'
-printf '第 5 站 驗收。逐格對那張清單，然後讓派工叫一次驗證站\n\n'
+printf '第 5 站 驗收。逐格對那張清單，然後開一筆驗收任務讓派工跑完，見 docs/factory-setup.md 3.2\n\n'
 
 printf '驗收清單。每一格都要有值，不然交付之後還要回頭補設定：\n\n'
 printf '  [ ] checks.json  commands        測試與建置指令\n'
