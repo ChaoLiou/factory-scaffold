@@ -50,6 +50,7 @@ specs/<feature>/
 ```json
 {
   "feature_name": "<feature>",
+  "issue": <任務編號>,
   "language": "zh-TW",
   "created_at": "<ISO 8601>",
   "updated_at": "<ISO 8601>",
@@ -63,6 +64,8 @@ specs/<feature>/
 ```
 
 `phase` 依序：`initialized` → `requirements-generated` → `design-generated` → `tasks-generated` → `implementing` → `done`。
+
+**`issue` 一定要填。** 派工靠它找到這筆任務的 `spec.json`：產出了還沒核准就不派工，那是關卡。
 
 ## 3. 第一道：requirements.md
 
@@ -211,6 +214,17 @@ specs/<feature>/
 三道都 `approved` 之後：把每個 Boundary 拆成子任務，各貼 `fac-ready`，然後把這一筆原任務改成 `fac-ready` 或關掉。
 
 **前一道沒核准，不要產出下一道。** 設計建在沒核准的需求上，被退回的時候兩份一起重寫。
+
+### 6.1 廠主怎麼退回
+
+退回跟核准一樣是關卡上的動作。廠主做兩件事：
+
+1. 在任務上留言，寫哪裡不對。
+2. 把那一道的 `generated` 改回 `false`，`phase` 退回前一格。
+
+派工看到 `spec.json` 變了，會再叫你一次。**重寫之前先讀廠主最新的那則留言，照它改。** 留言裡的原話照實引用進去，不要改寫。
+
+退回 design 的時候，requirements 仍然是核准的，不要動它。
 
 ## 7. 硬規則
 

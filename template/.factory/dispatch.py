@@ -201,6 +201,47 @@ def drop_worktree(factory: Path, tree: Path):
                    cwd=factory, check=False, capture_output=True)
 
 
+SPEC_STAGES = ("requirements", "design", "tasks")
+
+
+def spec_for(factory: Path, number: int):
+    """這筆任務的 spec.json。用 spec.json 裡的 issue 欄位對，不從目錄名猜。"""
+    for path in sorted((factory / "specs").glob("*/spec.json")):
+        try:
+            d = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if d.get("issue") == number:
+            return d
+    return None
+
+
+def spec_waiting(spec):
+    """產出了但還沒核准的那一道。有就是關卡，不派工。"""
+    approvals = spec.get("approvals") or {}
+    for stage in SPEC_STAGES:
+        a = approvals.get(stage) or {}
+        if a.get("generated") and not a.get("approved"):
+            return stage
+    return None
+
+
+def signature(label, spec):
+    """上一次派工時這筆任務長什麼樣。不一樣了就再派一次。
+
+    只記標籤不夠：任務退回到派過的標籤，或規格站同一個標籤要跑好幾道，
+    標籤都一樣，派工就會以為派過了。"""
+    if not spec:
+        return label
+    approvals = spec.get("approvals") or {}
+    marks = "".join(
+        ("g" if (approvals.get(s) or {}).get("generated") else "-")
+        + ("a" if (approvals.get(s) or {}).get("approved") else "-")
+        for s in SPEC_STAGES
+    )
+    return f"{label}|{spec.get('phase', '')}|{marks}"
+
+
 def main(argv):
     if len(argv) < 2 or argv[1] not in {"table", "plan", "run"}:
         die(__doc__)
@@ -227,11 +268,21 @@ def main(argv):
     worker = os.environ.get("FAC_WORKER_CMD") or conf["worker"]["command"]
 
     for number, label, skill, note in jobs:
-        key = f"{number}:{label}"
+        key = str(number)
         if skill is None:
             print(f"#{number:<5} {label:22} 不派工。{note}")
+            # 記下它停在這裡。等廠主處理完回到原本的標籤，簽名就不一樣，會再派一次。
+            if action == "run" and state.get(key) != label:
+                state[key] = label
+                save_state(factory, state)
             continue
-        if state.get(key):
+        spec = spec_for(factory, number) if skill == "fac-spec" else None
+        waiting = spec_waiting(spec) if spec else None
+        if waiting:
+            print(f"#{number:<5} {label:22} 不派工。等廠主核准 {waiting}")
+            continue
+        sig = signature(label, spec)
+        if state.get(key) == sig:
             print(f"#{number:<5} {label:22} 已經派過了，跳過。{skill}")
             continue
         print(f"#{number:<5} {label:22} → {skill}  {note}")
@@ -246,7 +297,7 @@ def main(argv):
             print(f"       worktree {tree}")
         # 起工人之前先記，不是之後。起到一半掛掉也不會被派第二次 ——
         # 開 PR、貼評論、部署都有副作用。見 docs/factory.md 5.5.4。
-        state[key] = {"skill": skill, "dispatched": True}
+        state[key] = sig
         save_state(factory, state)
         try:
             subprocess.run(argv, cwd=cwd, check=False)
