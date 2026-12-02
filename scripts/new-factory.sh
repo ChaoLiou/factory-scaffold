@@ -66,7 +66,7 @@ printf '第 1 站 定產品型態。問廠主，然後填 SPEC.md\n'
 printf '第 2 站 開 repo。這支腳本只做了本地的 git init。還缺：\n'
 printf '        gh repo create、標籤、分支保護、CI 骨架\n'
 printf '        標籤清單見腳手架的 docs/factory.md 5.3。名稱定死，不要改\n'
-printf '第 3 站 接合約。挑平台之前先對五條，見 docs/factory-setup.md 4.2.4.1\n'
+printf '第 3 站 接合約。預覽跑在 CI 的一次性容器裡，見 docs/factory.md 2.1\n'
 printf '第 4 站 寫三份宣告。contract、checks、factory\n'
 printf '第 5 站 驗收。逐格對那張清單，然後讓派工叫一次驗證站\n\n'
 

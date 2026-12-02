@@ -3,10 +3,8 @@
   "product_form": "{{PRODUCT_FORM}}",
 
   "preview": {
-    "read_from": "{{PREVIEW_READ_FROM}}",
-    "match": "{{PREVIEW_MATCH}}",
-    "commit_check": "{{PREVIEW_COMMIT_CHECK}}",
-    "service_token_env": ["{{PREVIEW_TOKEN_ENV}}"],
+    "up_command": "{{PREVIEW_UP_COMMAND}}",
+    "address": "{{PREVIEW_ADDRESS}}",
     "ready_timeout_seconds": 600
   },
 

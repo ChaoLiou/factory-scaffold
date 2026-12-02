@@ -31,7 +31,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 只准 PKCE flow。`code` 由 server 換 session，session 寫成 HttpOnly cookie。
 
-另外四條：預覽與生產是不同專案不同帳號、測試帳號只開在預覽專案、預覽的位置不可猜測並用 service token 擋、生產密鑰不進工人的執行層。
+另外四條：預覽碰不到生產、測試帳號只開在預覽、預覽外面連不到、生產密鑰不進工人的執行層。預覽跑在 CI 的一次性容器裡，前三條因此是架構層。
 
 寫任何碰資料的程式碼之前先讀 `.factory/security.md`。
 
@@ -145,9 +145,9 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 **右邊那一欄動到了就停下來。** 換技術棧動到 `fac-*`，表示共用層漏了技術棧進去。那是腳手架的問題，要走外迴圈回報。
 
-**換部署平台也是一筆任務。** 腳手架定的是預覽機制要滿足的五條，不是哪一家平台。
+**生產部署在哪也是一筆任務。** 它是產品的需求，走規格站。改 `docs/tech-spec.md` 的「部署」那一節。
 
-換的時候改 `docs/tech-spec.md` 的「部署」那一節與 `.factory/contract.json` 的 `preview` 欄位。**五條有一條做不到就停下來** —— 那個平台不符合合約。
+**預覽不跟著換。** 它是工廠基礎設施，定死跑在 CI 的一次性容器裡。換技術棧時只改 `.factory/contract.json` 的 `preview.up_command` 與 `preview.address`。
 
 ## 外迴圈
 
