@@ -168,6 +168,8 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 推理文字丟掉，動作留著。推理是當下的雜訊，動作是發生過的事實。
 
+格式是 OpenTelemetry 的 span，帶任務編號與 commit。存在哪見 `.factory/factory.json` 的 `trace`。
+
 | 誰看 | 什麼時候 |
 |---|---|
 | 你 | 驗證關卡上想知道它怎麼做到的 |
