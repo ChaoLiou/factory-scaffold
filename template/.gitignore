@@ -1,3 +1,6 @@
 # 廠主的控制台。它是一個 release，不是這座工廠的原始碼。
 # 版本記在 .factory/manifest.json 的 console.version。
 .factory/console/
+
+# 工人要送上 GitHub 的內文暫存在這裡。
+.factory/tmp/

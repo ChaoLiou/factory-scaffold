@@ -6,17 +6,19 @@
     "fac-intake": {
       "allow": [
         "Read",
+        "Edit(.factory/tmp/**)",
         "Bash(gh issue:*)"
       ],
-      "why": "它只把廠主的話整成任務。它不碰檔案"
+      "why": "它只把廠主的話整成任務。它不碰檔案 —— 唯一寫得進去的是 .factory/tmp/，用來放要送上 GitHub 的內文"
     },
     "fac-triage": {
       "allow": [
         "Read",
+        "Edit(.factory/tmp/**)",
         "Bash(gh issue:*)",
         "Bash(gh label list:*)"
       ],
-      "why": "它貼標籤，不實作、不開 PR、不關任務。貼之前要先確認那個標籤存在"
+      "why": "它貼標籤，不實作、不開 PR、不關任務。貼之前要先確認那個標籤存在。.factory/tmp/ 只用來放要貼的評論內文"
     },
     "fac-spec": {
       "allow": [
@@ -42,12 +44,13 @@
     "fac-review": {
       "allow": [
         "Read",
+        "Edit(.factory/tmp/**)",
         "Bash(gh pr view:*)",
         "Bash(gh pr diff:*)",
         "Bash(gh pr comment:*)",
         "Bash(gh issue edit:*)"
       ],
-      "why": "**沒有 Write 也沒有 Edit。** 它產風險說明，不改任何東西"
+      "why": "**沒有 Write，Edit 只寫得進 .factory/tmp/。** 它產風險說明，不改任何東西。那一格只用來放要貼的評論內文"
     },
     "fac-verify": {
       "allow": [
@@ -62,10 +65,11 @@
     "fac-ship": {
       "allow": [
         "Read",
+        "Edit(.factory/tmp/**)",
         "Bash(gh pr view:*)",
         "Bash(gh issue close:*)"
       ],
-      "why": "**它不能讀密鑰。** 部署由平台觸發，而觸發的指令在 tech-spec.md 的「部署」那一節"
+      "why": "**它不能讀密鑰。** 部署由平台觸發，而觸發的指令在 tech-spec.md 的「部署」那一節。.factory/tmp/ 只用來放要貼的評論內文"
     },
     "fac-monitor": {
       "allow": [
@@ -106,6 +110,10 @@
       ],
       "why": "同上"
     }
+  },
+  "body_files": {
+    "path": ".factory/tmp/",
+    "why": "多行文字送上 GitHub 一律先寫成檔案，再用 --body-file。直接把內文塞進指令，harness 會因為檢查不了引號裡的字而擋下來。所以要送文字的站都多給一格 Edit(.factory/tmp/**)：寫得了暫存檔，碰不到其他檔案。寫成 Edit 不寫成 Write，因為 Claude Code 的路徑限定只認 Edit 規則。2026-12-02 實測"
   },
   "never": {
     "allow": [],

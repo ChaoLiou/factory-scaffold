@@ -38,10 +38,17 @@ for pattern in station["allow"]:
 
 [[ ${#allowed[@]} -gt 0 ]] || { echo "$skill 的允許清單是空的或查不到。停下來。" >&2; exit 1; }
 
+# 不要加 --permission-mode acceptEdits。它會讓工人在工作目錄裡寫任何檔案，
+# 不管允許清單有沒有給 Write —— 2026-12-02 實測，只給 Read 的工人照樣寫得出檔案。
+# 那等於把 tools.json 整張架空。不加的話，-p 模式下沒列的工具一律被拒。
+#
+# < /dev/null：工人不讀 stdin。不然它會吃掉呼叫端後面的輸入。
 exec claude -p "載入 $skill 這份 skill，然後用它處理任務 #$task。
 
 照那份 skill 的硬規則做。它沒寫的事不要做。
-做不到的時候停下來回報，不要找替代寫法繞過去。" \
+做不到的時候停下來回報，不要找替代寫法繞過去。
+
+要送多行文字上 GitHub 時，先寫進 .factory/tmp/ 底下的檔案，再用 --body-file。" \
   --allowedTools "${allowed[@]}" \
-  --permission-mode acceptEdits \
-  --output-format text
+  --output-format text \
+  < /dev/null
