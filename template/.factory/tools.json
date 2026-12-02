@@ -23,11 +23,12 @@
     "fac-spec": {
       "allow": [
         "Read",
-        "Write",
-        "Edit",
-        "Bash(gh issue:*)"
+        "Edit(specs/**)",
+        "Edit(.factory/tmp/**)",
+        "Bash(gh issue:*)",
+        "Bash(.factory/push-spec.sh:*)"
       ],
-      "why": "它只寫 specs/ 底下那四個檔案"
+      "why": "它只寫 specs/ 底下那四個檔案，寫完一道就 commit 並 push，讓 GitHub 是唯一的真相。**它拿不到裸的 git** —— 只拿得到 .factory/push-spec.sh，那支只 commit specs/<feature>/。給 Bash(git commit:*) 的話 git commit -a 會把別的檔案一起帶上去。2026-12-02 實測：寫 src/、改 push-spec.sh、git push、git add、bash 包一層、&& 串接都被拒"
     },
     "fac-implement": {
       "allow": [
@@ -114,6 +115,10 @@
   "body_files": {
     "path": ".factory/tmp/",
     "why": "多行文字送上 GitHub 一律先寫成檔案，再用 --body-file。直接把內文塞進指令，harness 會因為檢查不了引號裡的字而擋下來。所以要送文字的站都多給一格 Edit(.factory/tmp/**)：寫得了暫存檔，碰不到其他檔案。寫成 Edit 不寫成 Write，因為 Claude Code 的路徑限定只認 Edit 規則。2026-12-02 實測"
+  },
+  "spec_push": {
+    "script": ".factory/push-spec.sh",
+    "why": "規格站寫完一道就推到預設分支，繞過「要走 PR」的分支保護 —— 工人用廠主的權杖，而 enforce_admins 是 false。2026-12-02 廠主同意，三條理由：規格的關卡是 spec.json 的 approved，不是 PR 合併；控制台的核准與退回本來就直接 commit 到預設分支；推得上去的只有 specs/<feature>/，因為規格站拿不到裸的 git。改成開 PR 的話，核准要兩個動作，而 PR 合併之前控制台與派工又讀到不同的 spec.json，分岔換個地方發生"
   },
   "never": {
     "allow": [],

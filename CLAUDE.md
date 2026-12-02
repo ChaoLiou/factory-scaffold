@@ -332,6 +332,17 @@ L1 民眾與 L2 稍有背景是設計保留，未來會存在。保留它們而�
 | `spec.json` 多一個 **`issue`** 欄位 | 派工靠它找到任務的規格，不從目錄名猜 |
 | 退回規格 = **留言寫理由，加上把那一道的 `generated` 改回 `false`** | 原本只寫了怎麼核准，沒寫怎麼退回。只能核准的關卡是空關卡。見 `fac-spec` 6.1 |
 
+第一筆真的任務（factory-console #2）撞到 `specs/` 分岔：控制台的核准落在 GitHub，規格站與派工都只碰工作目錄。
+
+| 決定 | 理由 |
+|---|---|
+| **GitHub 上的 `specs/` 是唯一的真相。** 規格站寫完一道就 commit 並 push | 不推，廠主在關卡上看不到新的那一道，每過一道都要人手動同步。見 `docs/factory.md` 5.5.2 |
+| 派工那一側由**控制台在工作目錄乾淨時 `pull --ff-only`** | 那是控制台的事，腳手架不改 |
+| 規格站**拿不到裸的 git**，只拿得到 `.factory/push-spec.sh <feature>` | Bash 規則只比對開頭。給 `git commit` 就給了 `git commit -a`。包成腳本是架構層。實測過，見 `docs/security.md` 3.6.5 |
+| `push-spec.sh` **整檔共用**，雜湊守它 | 它是規格站權限的邊界。工人寫不了它，升級時整檔換 |
+| 規格站的 `Edit` 收到 **`specs/**` 與 `.factory/tmp/**`** | 原本是不限路徑的 `Write` 與 `Edit`。它只該寫那四個檔案 |
+| 規格站**直接推預設分支，接受繞過分支保護** | 廠主 2026-12-02 定的。規格的關卡是 `approved` 不是 PR 合併，控制台本來就直接 commit，推得上去的只有 `specs/<feature>/`。開 PR 等於核准要兩個動作，而分岔換個地方發生 |
+
 ---
 
 ## 第一座工廠：第 1 站的答案
@@ -373,6 +384,7 @@ L1 民眾與 L2 稍有背景是設計保留，未來會存在。保留它們而�
 9. **重播集存在哪、怎麼跑。** 格式與位置還沒定，而且它要等第一批任務跑完才有案例。見 `docs/factory.md` 7.2。
 10. **`run-worker.sh` 那段 prompt 夠不夠。** 它現在是一段文字叫工人載入某一份 skill。`claude` 沒有 `--skill` 旗標，所以沒有更硬的綁法。要跑過幾次才知道工人會不會載錯或漏載。
 11. **infra 工具定了，接法沒定。** span 由誰寫、審查站怎麼拿到 difftastic 的權限、生產錯誤怎麼對回任務編號。見 `docs/factory.md` 9.2。
+12. **工人是管理員。** 它用廠主的權杖，所以拿到 `git push` 的站都繞得過分支保護。規格站用 `push-spec.sh` 收窄了，實作站的 `Bash(git:*)` 還沒有。見 `docs/security.md` 第 8 節。
 **L1 才需要解的五題不列在這裡。** 它們在廠主不是你的時候才咬人，連同「為什麼現在不解」一起記在 `docs/security.md` 第 7 節。不要把它們當成待辦。
 
 ---
@@ -426,6 +438,7 @@ factory-scaffold/
       checks.json               ✓ 指令宣告。產品技術的指令
       factory.json              ✓ 工廠宣告。這座工廠的跑法
       dispatch.py               ✓ 派工。整檔共用，雜湊守它
+      push-spec.sh              ✓ 規格站唯一拿得到的 git。整檔共用
       run-worker.sh             ✓ 起一個工人。**這座工廠自己的**，不是共用層
     .claude/skills/
       fac-intake/SKILL.md       ✓ 入口站

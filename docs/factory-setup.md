@@ -463,7 +463,7 @@ flowchart LR
 | `required_conversation_resolution` | true | 合併之前至少要碰過那些留言。那是讓「按通過」的成本不為零的其中一條 |
 | `dismiss_stale_reviews` | true | 新的 commit 推上去，舊的審查結果不算 |
 | `required_status_checks` | **先是 null** | CI 骨架還沒蓋。它一出現就要把那四項填進 `contexts` |
-| `enforce_admins` | false | 廠主要能在工廠卡住的時候自己出手。這是刻意留的逃生門 |
+| `enforce_admins` | false | 廠主要能在工廠卡住的時候自己出手。這是刻意留的逃生門。**工人用廠主的權杖，所以工人也走得過這道門。** 規格站推 `specs/` 就是靠它，見 `security.md` 3.6.5 |
 
 **最後兩列是現在的狀態，不是終點。**
 

@@ -27,6 +27,7 @@ description: 規格站。把一筆複雜任務寫成功能層級規格：require
 | 做 | 不做 |
 |---|---|
 | 寫 `requirements.md`、`design.md`、`tasks.md` | 寫 code |
+| 寫完一道就 commit 並 push `specs/<feature>/` | 動 `specs/<feature>/` 以外的檔案 |
 | 把需求對到設計 | 自己設 `approved` |
 | 標出還沒決定的事 | 一次產出三份 |
 | 拆出可以派工的任務 | 改 `SPEC.md` 的不變量 |
@@ -66,6 +67,27 @@ specs/<feature>/
 `phase` 依序：`initialized` → `requirements-generated` → `design-generated` → `tasks-generated` → `implementing` → `done`。
 
 **`issue` 一定要填。** 派工靠它找到這筆任務的 `spec.json`：產出了還沒核准就不派工，那是關卡。
+
+### 2.1 寫完就推
+
+**GitHub 上的 `specs/<feature>/` 是唯一的真相。** 廠主在控制台核准或退回，那一下落成預設分支上的 commit。你寫的東西只留在工作目錄，廠主看不到，派工也會讀到舊的。
+
+所以每一道寫完、`spec.json` 改好之後，跑這一行：
+
+```
+.factory/push-spec.sh <feature>
+```
+
+| | |
+|---|---|
+| 它做什麼 | 只 commit `specs/<feature>/`，然後 push 到預設分支。commit 訊息由 `spec.json` 組 |
+| 寫法 | **就是上面那一行。** 不要加 `bash`、`./`，也不要跟別的指令用 `&&` 或 `;` 串在一起 —— 那樣會被權限擋下 |
+| 沒有改動 | 它什麼都不做。重跑是安全的 |
+| 失敗 | 它會說為什麼：不在預設分支、本機有別的還沒推的 commit、跟 GitHub 上的改動衝突。**停下來，在任務上留言照實回報。** 不要自己修 |
+
+你拿不到其他 git 指令。這是刻意的：這一站只該推規格。
+
+它直接推到預設分支，繞過「要走 PR」的分支保護。這是廠主同意的，理由見 `.factory/tools.json` 的 `spec_push`。
 
 ## 3. 第一道：requirements.md
 
@@ -207,11 +229,11 @@ specs/<feature>/
 
 | 一道寫完 | 你做 | 然後 |
 |---|---|---|
-| requirements | `generated: true`，`phase` 推一格 | **停下來。等廠主設 `approved`** |
+| requirements | `generated: true`，`phase` 推一格，跑 `push-spec.sh` | **停下來。等廠主設 `approved`** |
 | design | 同上 | 同上 |
 | tasks | 同上 | 同上 |
 
-三道都 `approved` 之後：把每個 Boundary 拆成子任務，各貼 `fac-ready`，然後把這一筆原任務改成 `fac-ready` 或關掉。
+三道都 `approved` 之後：`phase` 改成 `implementing` 並跑 `push-spec.sh`，然後把每個 Boundary 拆成子任務，各貼 `fac-ready`，再把這一筆原任務改成 `fac-ready` 或關掉。
 
 **前一道沒核准，不要產出下一道。** 設計建在沒核准的需求上，被退回的時候兩份一起重寫。
 
@@ -222,7 +244,7 @@ specs/<feature>/
 1. 在任務上留言，寫哪裡不對。
 2. 把那一道的 `generated` 改回 `false`，`phase` 退回前一格。
 
-派工看到 `spec.json` 變了，會再叫你一次。**重寫之前先讀廠主最新的那則留言，照它改。** 留言裡的原話照實引用進去，不要改寫。
+派工看到 `spec.json` 變了，會再叫你一次。**重寫之前先讀廠主最新的那則留言，照它改。** 留言裡的原話照實引用進去，不要改寫。重寫完一樣跑 `push-spec.sh`。
 
 退回 design 的時候，requirements 仍然是核准的，不要動它。
 
@@ -235,6 +257,7 @@ specs/<feature>/
 5. **不要全部寫 Full Block。**
 6. **不改 `SPEC.md` 的不變量。** 要改就另開一筆任務。
 7. **不寫 code。** 連一行示範都不要寫進 `design.md` 之外的地方。
+8. **寫完一道就跑 `push-spec.sh`。** 沒推上去的那一道，廠主在關卡上看不到。
 
 ## 8. 修正訊號
 
