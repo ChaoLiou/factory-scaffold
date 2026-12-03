@@ -48,12 +48,14 @@
       "allow": [
         "Read",
         "Edit(.factory/tmp/**)",
+        "Bash(gh pr list:*)",
         "Bash(gh pr view:*)",
         "Bash(gh pr diff:*)",
         "Bash(gh pr comment:*)",
+        "Bash(gh issue view:*)",
         "Bash(gh issue edit:*)"
       ],
-      "why": "**沒有 Write，Edit 只寫得進 .factory/tmp/。** 它產風險說明，不改任何東西。那一格只用來放要貼的評論內文"
+      "why": "**沒有 Write，Edit 只寫得進 .factory/tmp/。** 它產風險說明，不改任何東西。那一格只用來放要貼的評論內文。派工給它的是任務編號，所以它要 gh issue view 讀驗收條件、gh pr list 從任務找到 PR。2026-12-03 第一次派審查站，少這兩格就卡在第一步"
     },
     "fac-verify": {
       "allow": [
