@@ -6,6 +6,8 @@
     "fac-intake": {
       "allow": [
         "Read",
+        "Grep",
+        "Glob",
         "Edit(.factory/tmp/**)",
         "Bash(gh issue:*)"
       ],
@@ -14,6 +16,8 @@
     "fac-triage": {
       "allow": [
         "Read",
+        "Grep",
+        "Glob",
         "Edit(.factory/tmp/**)",
         "Bash(gh issue:*)",
         "Bash(gh label list:*)"
@@ -23,6 +27,8 @@
     "fac-spec": {
       "allow": [
         "Read",
+        "Grep",
+        "Glob",
         "Edit(specs/**)",
         "Edit(.factory/tmp/**)",
         "Bash(gh issue:*)",
@@ -33,6 +39,8 @@
     "fac-implement": {
       "allow": [
         "Read",
+        "Grep",
+        "Glob",
         "Write",
         "Edit",
         "Bash(git:*)",
@@ -47,6 +55,8 @@
     "fac-review": {
       "allow": [
         "Read",
+        "Grep",
+        "Glob",
         "Edit(.factory/tmp/**)",
         "Bash(gh pr list:*)",
         "Bash(gh pr view:*)",
@@ -60,6 +70,8 @@
     "fac-verify": {
       "allow": [
         "Read",
+        "Grep",
+        "Glob",
         "Write",
         "Bash(npx playwright:*)",
         "Bash(gh pr:*)",
@@ -70,6 +82,8 @@
     "fac-ship": {
       "allow": [
         "Read",
+        "Grep",
+        "Glob",
         "Edit(.factory/tmp/**)",
         "Bash(gh pr view:*)",
         "Bash(gh issue close:*)"
@@ -79,6 +93,8 @@
     "fac-monitor": {
       "allow": [
         "Read",
+        "Grep",
+        "Glob",
         "Write",
         "Edit",
         "Bash(gh issue create:*)"
@@ -88,6 +104,8 @@
     "fac-improve-triage": {
       "allow": [
         "Read",
+        "Grep",
+        "Glob",
         "Write",
         "Edit",
         "Bash(git:*)",
@@ -98,6 +116,8 @@
     "fac-improve-review": {
       "allow": [
         "Read",
+        "Grep",
+        "Glob",
         "Write",
         "Edit",
         "Bash(git:*)",
@@ -108,6 +128,8 @@
     "fac-improve-verify": {
       "allow": [
         "Read",
+        "Grep",
+        "Glob",
         "Write",
         "Edit",
         "Bash(git:*)",
@@ -115,6 +137,10 @@
       ],
       "why": "同上"
     }
+  },
+  "read_tools": {
+    "allow": ["Grep", "Glob"],
+    "why": "每一站都給。它們是 Claude Code 自帶的唯讀工具。不給的話工人找東西只能用 bash 的 grep、sed、awk 串起來，串接裡只要有一段不在清單上整條就被拒。2026-12-03 factory-console 七輪 log：約 330 個動作有 40 個失敗或被擋，其中 1 次是直接回 No such tool available: Grep，十幾次是拼出來的讀取指令被擋"
   },
   "body_files": {
     "path": ".factory/tmp/",
