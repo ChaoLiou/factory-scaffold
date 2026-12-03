@@ -37,10 +37,12 @@
         "Edit",
         "Bash(git:*)",
         "Bash(gh pr:*)",
+        "Bash(gh issue view:*)",
+        "Bash(gh issue edit:*)",
         "Bash(npm:*)",
         "Bash(npx:*)"
       ],
-      "why": "唯一會改產品程式碼的一站。測試與建置指令讀 checks.json"
+      "why": "唯一會改產品程式碼的一站。測試與建置指令讀 checks.json。gh issue 只給 view 與 edit：它要讀任務內文、開完 PR 換成 fac-in-pr，但不開新任務、不關任務。2026-12-03 第一次派實作站，少這兩格就卡在第一步"
     },
     "fac-review": {
       "allow": [
