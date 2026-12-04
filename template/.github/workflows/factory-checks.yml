@@ -1,0 +1,30 @@
+# 合併前檢查。**整檔共用，腳手架維護。雜湊守它。**
+#
+# 要擋什麼是共用的：這一份與 .factory/ci.py。怎麼擋由工廠宣告：.factory/checks.json。
+# 指令跑在工人的映像裡（.factory/worker/），所以這裡不裝任何產品技術。
+#
+# 分支保護把這個 job 的名字 factory-checks 填進 required_status_checks，
+# 而且 strict 是 true：PR 要先跟上預設分支才合併得了。
+# 不然並行的幾塊陸續合併之後，檢查的是過時的那一份（腳手架 #25）。
+name: factory-checks
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: factory-checks-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  factory-checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: 建工人的映像
+        run: python3 .factory/ci.py build
+      - name: 跑 checks.json
+        run: python3 .factory/ci.py run --image

@@ -4,7 +4,7 @@
 # 沒有廠主的家目錄、沒有 ~/.config/gh、沒有 ~/.ssh。憑證只用環境變數送進來。
 #
 # BASE_IMAGE 是產品技術的那一半：照 docs/tech-spec.md 選一個 Debian 系的映像。
-# 換技術棧時改 factory.json 的 worker.container.build 那一格，不用改這一份。
+# 填在 factory.json 的 worker.container.base_image。換技術棧改那一格，不用改這一份。
 ARG BASE_IMAGE
 FROM ${BASE_IMAGE}
 

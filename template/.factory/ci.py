@@ -1,0 +1,147 @@
+#!/usr/bin/env python3
+"""合併前檢查。**整檔共用，腳手架維護。雜湊守它。**
+
+要擋什麼是共用的：這一份與 .github/workflows/factory-checks.yml。
+怎麼擋由工廠宣告：.factory/checks.json。所以換技術棧不用改這一份。
+
+它跑 checks.json 的三樣，依序：
+    1. commands.install、commands.test、commands.build
+    2. ci 的每一條
+    3. ci_when_personal_data 的每一條（ci_when_personal_data_applicable 是 true 才跑）
+
+不適用的跳過：物件帶 "applicable": false。
+紅了而 red_blocks_merge 是 true → 結束碼 1，擋合併。false → 印出來，不擋。
+還有 {{ 佔位字串 → 結束碼 1。宣告沒填完的工廠不准綠。
+
+指令跑在工人的映像裡，產品技術的執行環境由 .factory/worker/Dockerfile 的基底映像帶。
+CI 機器上什麼都沒裝，映像裡有什麼就是什麼。
+
+用法：
+    ci.py build [--claude-version <版本>]   建工人的映像。基底讀 factory.json
+    ci.py run   [--image]                   跑 checks.json。--image 表示每一條在映像裡跑
+"""
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+CHECKS = ROOT / ".factory" / "checks.json"
+FACTORY = ROOT / ".factory" / "factory.json"
+WORKER_DIR = ROOT / ".factory" / "worker"
+
+
+def die(msg):
+    print(f"ci：{msg}", file=sys.stderr)
+    sys.exit(1)
+
+
+def container_conf():
+    d = json.loads(FACTORY.read_text(encoding="utf-8"))
+    c = (d.get("worker") or {}).get("container") or {}
+    image = c.get("image") or "factory-worker"
+    base = c.get("base_image") or ""
+    if not base or "{{" in base:
+        die("factory.json 的 worker.container.base_image 還沒填。"
+            "照 docs/tech-spec.md 選一個 Debian 系的映像，產品技術的執行環境由它帶")
+    return image, base
+
+
+def build(argv):
+    image, base = container_conf()
+    version = "latest"
+    if "--claude-version" in argv:
+        version = argv[argv.index("--claude-version") + 1]
+    else:
+        # 本機有 claude 就用同一版：允許清單的行為會隨版本變。
+        done = subprocess.run(["claude", "--version"], capture_output=True, text=True) \
+            if shutil.which("claude") else None
+        if done and done.returncode == 0:
+            version = done.stdout.split()[0]
+    cmd = ["docker", "build", "--build-arg", f"BASE_IMAGE={base}",
+           "--build-arg", f"CLAUDE_VERSION={version}", "-t", image, str(WORKER_DIR)]
+    print("ci：" + " ".join(cmd), flush=True)
+    return subprocess.run(cmd).returncode
+
+
+def steps():
+    """checks.json 攤成一串 (名字, 指令, 紅了擋不擋)。佔位字串直接回報。"""
+    d = json.loads(CHECKS.read_text(encoding="utf-8"))
+    out, gaps = [], []
+
+    def add(name, cmd, blocks):
+        if not isinstance(cmd, str) or not cmd:
+            gaps.append(name)
+        elif "{{" in cmd:
+            gaps.append(name)
+        else:
+            out.append((name, cmd, blocks))
+
+    for key in ("install", "test", "build"):
+        add(f"commands.{key}", (d.get("commands") or {}).get(key), True)
+
+    groups = [("ci", d.get("ci") or [])]
+    flag = d.get("ci_when_personal_data_applicable")
+    if isinstance(flag, str) and "{{" in flag:
+        gaps.append("ci_when_personal_data_applicable")
+    elif flag is True:
+        groups.append(("ci_when_personal_data", d.get("ci_when_personal_data") or []))
+
+    for group, items in groups:
+        for i, item in enumerate(items):
+            if item.get("applicable") is False:
+                print(f"ci：跳過 {group}[{i}]（不適用）：{item.get('blocks', '')}")
+                continue
+            add(f"{group}[{i}] {item.get('blocks', '')}", item.get("command"),
+                bool(item.get("red_blocks_merge")))
+    return out, gaps
+
+
+def run(argv):
+    in_image = "--image" in argv
+    image = container_conf()[0] if in_image else None
+    plan, gaps = steps()
+    if gaps:
+        die("宣告沒填完，不准綠：" + "、".join(gaps))
+
+    rows, red = [], False
+    for name, cmd, blocks in plan:
+        print(f"\n== {name}\n$ {cmd}", flush=True)
+        if image:
+            argv_ = ["docker", "run", "--rm", "--user", f"{os.getuid()}:{os.getgid()}",
+                     "-e", "HOME=/tmp", "-e", "CI=true",
+                     "-v", f"{ROOT}:/w", "-w", "/w", "--entrypoint", "bash", image, "-c", cmd]
+        else:
+            argv_ = ["bash", "-c", cmd]
+        code = subprocess.run(argv_, cwd=ROOT).returncode
+        if code == 0:
+            rows.append((name, "綠"))
+        elif blocks:
+            rows.append((name, f"**紅（{code}），擋合併**"))
+            red = True
+        else:
+            rows.append((name, f"紅（{code}），不擋"))
+        if code != 0 and name == "commands.install":
+            break
+
+    table = "| 檢查 | 結果 |\n|---|---|\n" + "\n".join(f"| {n} | {r} |" for n, r in rows)
+    print("\n" + table)
+    summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    if summary:
+        with open(summary, "a", encoding="utf-8") as f:
+            f.write("## 合併前檢查\n\n" + table + "\n")
+    return 1 if red else 0
+
+
+def main(argv):
+    if len(argv) < 2 or argv[1] not in {"build", "run"}:
+        print(__doc__)
+        return 2
+    return build(argv[2:]) if argv[1] == "build" else run(argv[2:])
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))
