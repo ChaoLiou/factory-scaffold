@@ -23,7 +23,11 @@ jobs:
   factory-checks:
     runs-on: ubuntu-latest
     steps:
+      # 抓完整歷史。checks.json 的指令可能要跟預設分支比（例如 lockfile 有沒有變更紀錄），
+      # 只抓一個 commit 的話 origin/<預設分支> 不存在。factory-console 第一次跑就撞到。
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - name: 建工人的映像
         run: python3 .factory/ci.py build
       - name: 跑 checks.json
