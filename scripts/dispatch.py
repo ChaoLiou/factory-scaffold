@@ -63,6 +63,11 @@ LEDGER = "docs/factory-log.md"
 # 要在隔離的 worktree 裡跑的站。
 NEEDS_WORKTREE = {"fac-implement"}
 
+# 驗證站要對 PR 的 head commit 錄影，不是對預設分支（fac-verify 3.1）。
+# 它不寫 code，所以 worktree 停在那個 commit 上，不開分支；跑完證據搬回工廠，worktree 整個丟掉。
+VERIFY_TREE = {"fac-verify"}
+EVIDENCE_DIR = ".factory/evidence"
+
 # 有 blocked-by 還開著就不派的站。分辨、規格不用等，實作要等。
 WAIT_FOR_BLOCKERS = {"fac-implement"}
 
@@ -452,6 +457,48 @@ def install(factory: Path, tree: Path, conf, skill: str) -> bool:
     return True
 
 
+def make_verify_tree(factory: Path, conf, number: int):
+    """驗證站的 worktree：停在 GitHub 上 PR 分支的 head。找不到 PR 分支就回 None，這一輪不起工人。
+
+    上一輪留下的直接丟掉重開：驗證站不寫 code，裡面只有證據，而證據跑完就搬走了。"""
+    root = (conf.get("isolation") or {}).get("worktree_root") or ""
+    if not root or root.startswith("{{"):
+        die("factory.json 的 isolation.worktree_root 還沒填。"
+            "驗證站要停在 PR 的 commit 上，不然它錄的是預設分支。")
+    base = (factory / root).resolve()
+    base.mkdir(parents=True, exist_ok=True)
+    tree = base / f"verify-{number}"
+    branch = f"task/{number}"
+    if tree.exists():
+        git(["worktree", "remove", "--force", str(tree)], factory, check=False)
+    if not git(["ls-remote", "--heads", "origin", branch], factory, check=False).stdout.strip():
+        print(f"       GitHub 上沒有 {branch}。驗證站要 PR 的 commit，這一輪不起工人")
+        return None
+    git(["fetch", "-q", "origin", branch], factory)
+    git(["worktree", "add", "--detach", str(tree), f"origin/{branch}"], factory)
+    head = git(["rev-parse", "--short", "HEAD"], tree).stdout.strip()
+    print(f"       停在 origin/{branch} 的 {head}")
+    return tree
+
+
+def drop_verify_tree(factory: Path, tree: Path):
+    """證據搬回工廠的 .factory/evidence/，然後整個 worktree 丟掉。
+
+    驗證站只寫得進 .factory/evidence/ 與 .factory/tmp/，所以 --force 丟掉的只有暫存與裝好的依賴。"""
+    src = tree / EVIDENCE_DIR
+    if src.is_dir():
+        dst = factory / EVIDENCE_DIR
+        dst.mkdir(parents=True, exist_ok=True)
+        for item in src.iterdir():
+            target = dst / item.name
+            if target.is_dir():
+                shutil.rmtree(target)
+            elif target.exists():
+                target.unlink()
+            shutil.move(str(item), str(target))
+    git(["worktree", "remove", "--force", str(tree)], factory, check=False)
+
+
 def drop_worktree(factory: Path, tree: Path):
     """跑完移除。有沒 commit 的改動就留著，不用 --force（#21）。
 
@@ -548,7 +595,9 @@ def finish(factory: Path, conf, state, outcomes, job, prefix):
     try:
         code, tail, blocked = run_worker(argv, cwd, prefix)
     finally:
-        if tree and (conf.get("isolation") or {}).get("remove_after", True):
+        if tree and skill in VERIFY_TREE:
+            drop_verify_tree(factory, tree)
+        elif tree and (conf.get("isolation") or {}).get("remove_after", True):
             drop_worktree(factory, tree)
 
     # 工人怎麼結束的。看結束碼，也看任務有沒有往前（#6、#18）。
@@ -680,6 +729,11 @@ def main(argv):
             if not install(factory, tree, conf, skill):
                 drop_worktree(factory, tree)
                 continue
+        elif skill in VERIFY_TREE:
+            tree = make_verify_tree(factory, conf, number)
+            if tree is None:
+                continue
+            cwd = tree
         # 起工人之前先記，不是之後。起到一半掛掉也不會被派第二次 ——
         # 開 PR、貼評論、部署都有副作用。見 docs/factory.md 5.5.4。
         state[key] = sig

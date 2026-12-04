@@ -62,7 +62,12 @@ def build(argv):
         if done and done.returncode == 0:
             version = done.stdout.split()[0]
     cmd = ["docker", "build", "--build-arg", f"BASE_IMAGE={base}",
-           "--build-arg", f"CLAUDE_VERSION={version}", "-t", image, str(WORKER_DIR)]
+           "--build-arg", f"CLAUDE_VERSION={version}"]
+    # 驗證站的瀏覽器跟 factory.json 宣告的同一版。沒宣告就用 Dockerfile 的預設值。
+    browser = (json.loads(FACTORY.read_text(encoding="utf-8")).get("browser") or {}).get("version") or ""
+    if browser and "{{" not in browser:
+        cmd += ["--build-arg", f"PLAYWRIGHT_VERSION={browser}"]
+    cmd += ["-t", image, str(WORKER_DIR)]
     print("ci：" + " ".join(cmd), flush=True)
     return subprocess.run(cmd).returncode
 

@@ -72,12 +72,15 @@
         "Read",
         "Grep",
         "Glob",
-        "Write",
-        "Bash(npx playwright:*)",
+        "Edit(.factory/evidence/**)",
+        "Edit(.factory/tmp/**)",
+        "Bash(.factory/preview.sh:*)",
+        "Bash(playwright:*)",
         "Bash(gh pr:*)",
+        "Bash(gh issue view:*)",
         "Bash(gh issue edit:*)"
       ],
-      "why": "它寫證據到 .factory/evidence/，不改產品程式碼。所以沒有 Edit"
+      "why": "它寫證據，不改產品程式碼。寫檔只開到 .factory/evidence/ 與 .factory/tmp/（Edit 的路徑規則同時管 Write），操作腳本放 tmp。起預覽、重置初始資料只准透過 .factory/preview.sh：它只跑 contract.json 寫的指令，而這一站寫不到 contract.json。原本給的是沒限範圍的 Write，那樣它改得了 contract.json，再叫 preview.sh 跑任意指令（腳手架 #53）。瀏覽器只准用映像裡的 playwright：npx playwright 在 worktree 找不到本地套件時會從網路下載最新版，不是 browser.version 釘住的那一版。沒有 curl，讀頁面用 Playwright。gh issue view 讀任務，派工給它的是任務編號"
     },
     "fac-ship": {
       "allow": [
@@ -139,7 +142,10 @@
     }
   },
   "read_tools": {
-    "allow": ["Grep", "Glob"],
+    "allow": [
+      "Grep",
+      "Glob"
+    ],
     "why": "每一站都給。它們是 Claude Code 自帶的唯讀工具。不給的話工人找東西只能用 bash 的 grep、sed、awk 串起來，串接裡只要有一段不在清單上整條就被拒。2026-12-03 factory-console 七輪 log：約 330 個動作有 40 個失敗或被擋，其中 1 次是直接回 No such tool available: Grep，十幾次是拼出來的讀取指令被擋。**但不是每一版 Claude Code 都有這兩個工具：2.1.335 沒有**，叫了回 No such tool available（factory-console，2026-12-03）。清單給一個不存在的工具等於沒給，留著無害。那一版找東西走 Bash 的 find 與 grep：Claude Code 判定為唯讀的指令不看清單就放行（見腳手架 #14），所以一次一條、不接管線 —— 接了管線就不一定被判成唯讀"
   },
   "body_files": {

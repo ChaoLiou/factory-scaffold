@@ -10,7 +10,7 @@
       "base_image": "{{WORKER_BASE_IMAGE}}",
       "build": "python3 .factory/ci.py build",
       "skills": [],
-      "note": "列在 skills 的站跑在 container 裡，只看得到工廠目錄、worktree 與兩把權杖。預設一站都不列。base_image 照 docs/tech-spec.md 選一個 Debian 系的映像，產品技術的執行環境由它帶。CI 的合併前檢查也跑在這個映像裡，所以它一定要填。要讓工人跑在 container 裡，跑一次 build，再把站名加進 skills。驗證站要瀏覽器，這個映像沒有"
+      "note": "列在 skills 的站跑在 container 裡，只看得到工廠目錄、worktree 與兩把權杖。預設一站都不列。base_image 照 docs/tech-spec.md 選一個 Debian 系的映像，產品技術的執行環境由它帶。CI 的合併前檢查也跑在這個映像裡，所以它一定要填。要讓工人跑在 container 裡，跑一次 build，再把站名加進 skills。映像裡有驗證站要的瀏覽器（browser.version 那一版的 Playwright 與 Chromium），所以 fac-verify 也可以列進來。CI 上的驗證 job 還沒蓋好之前，驗證站就跑在這個一次性 container 裡"
     }
   },
 
@@ -30,7 +30,8 @@
 
   "browser": {
     "tool": "playwright",
-    "version_check": "npx playwright --version",
+    "version": "1.65.2",
+    "version_check": "playwright --version",
     "video": true,
     "viewport": "1280x720",
     "note": "工廠基礎設施，不是產品依賴。它不進產品的依賴清單。沒有畫面的產品型態不用它。"
