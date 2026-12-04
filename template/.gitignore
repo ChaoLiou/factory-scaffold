@@ -11,3 +11,6 @@
 .factory/dispatch-outcome.json
 # 同一時間只准一輪派工的鎖。
 .factory/dispatch-run.lock
+
+# 每一輪工人的動作紀錄。這台機器上的事，不進版本控制。
+.factory/runs/

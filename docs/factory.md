@@ -856,6 +856,21 @@ L1 與 L2 要重新看這一節。**它依賴「審查關卡的人看得懂 diff
 
 跑完移除 worktree，**不用 `--force`**。有沒 commit 的改動就留著，下一輪接著用。
 
+#### 5.5.5.6 派工與 `run-worker.sh` 之間的約定
+
+`run-worker.sh` 是工廠自己的，`dispatch.py` 是共用的。兩邊之間只有兩個約定，換 harness 也要守：
+
+| 約定 | 派工拿它做什麼 |
+|---|---|
+| **結束碼。** 工人失敗就不是零 | 5.5.5.3 第四條：記成失敗並貼留言 |
+| **被擋的動作一個一行，印成 `fac-blocked: <動作>`** | 記進 `dispatch-outcome.json` 的 `blocked`，並在任務上列出來 |
+
+第二條存在的理由是**工人的自述不可信**。factory-console 的實作站回報「沒有找替代寫法」，動作紀錄顯示它試了三條，全被允許清單擋下（腳手架 #15）。守住的是清單，不是 skill。所以被擋了幾次由派工從工人的輸出收，不讓工人自己寫。
+
+被擋的次數也是監控站「工人有沒有繞圈」的固定欄位。被擋多次而回報說沒有繞路，就是離群值。
+
+範本的 `run-worker.sh` 起 `claude -p --output-format stream-json`，經 `.factory/worker/stream-view.py` 翻成一行一句，動作存進 `.factory/runs/`，最後印那幾行 `fac-blocked:`。要跑在 container 裡，看 `factory.json` 的 `worker.container`。這些都是起始值，工廠可以改，但兩個約定不能掉。
+
 #### 5.5.5.5 還沒做的
 
 | 缺 | 卡在什麼 |

@@ -4,7 +4,13 @@
   "worker": {
     "command": ".factory/run-worker.sh {skill} {task}",
     "note": "起一個工人。{skill} 換成 skill 的名字，{task} 換成任務編號。那支腳本是這座工廠自己的 —— 換 harness 只改它。環境變數 FAC_WORKER_CMD 蓋過這一格。",
-    "fresh_process_per_round": true
+    "fresh_process_per_round": true,
+    "container": {
+      "image": "factory-worker",
+      "build": "docker build --build-arg BASE_IMAGE={{WORKER_BASE_IMAGE}} --build-arg CLAUDE_VERSION=$(claude --version | cut -d' ' -f1) -t factory-worker .factory/worker",
+      "skills": [],
+      "note": "列在 skills 的站跑在 container 裡，只看得到工廠目錄、worktree 與兩把權杖。預設一站都不列。要開先填 BASE_IMAGE（照 docs/tech-spec.md 選一個 Debian 系的映像）、跑一次 build，再把站名加進 skills。驗證站要瀏覽器，這個映像沒有"
+    }
   },
 
   "isolation": {
