@@ -56,7 +56,7 @@ description: 監控站。盯產品有沒有壞、有沒有被用、工人有沒�
 | 項 | 來源 | 來源缺了 |
 |---|---|---|
 | 3.1 有沒有壞、3.2 有沒有被用 | `.factory/factory.json` 的 `monitor.sources` | 那一項記「沒有來源」，往下走 |
-| 3.3 工人有沒有繞圈、3.4 量測指標 | `.factory/traces/`、`.factory/dispatch-outcome.json`、GitHub 上的標籤事件 | 記「沒有動作紀錄」，往下走 |
+| 3.3 工人有沒有繞圈、3.4 量測指標 | `.factory/traces/`、`.factory/dispatch-outcome.json`、`.factory/gh-events.py` | 記「沒有動作紀錄」，往下走 |
 
 **產品的資料不要自己去翻日誌。** `monitor.sources` 每一條是一個指令，而**每一條都必須輸出 JSON**。
 
@@ -69,6 +69,23 @@ description: 監控站。盯產品有沒有壞、有沒有被用、工人有沒�
 「沒有來源」要寫進帳本那一列。一座工廠的產品來源一直沒填，廠主要看得到，不能被當成「沒有錯誤」。
 
 輸出 JSON 不是為了方便。**它就是「只取結構化欄位」這條規則的實作** —— 指令那一端先把原始日誌濾掉，陌生人寫的字就進不來。
+
+**GitHub 只透過 `.factory/gh-events.py` 讀。** 你拿不到 `gh issue list`、`gh issue view` 與 `gh api`。
+
+```
+.factory/gh-events.py --since <上一輪監控的日期>
+```
+
+| 欄位 | 用在哪 |
+|---|---|
+| `closed_at` | 交付量。上線之後任務才關 |
+| `events` 裡 `fac-evidence` 貼上到 `closed` | 驗證關卡上人的時間 |
+| `events` 裡 `fac-evidence` 之後又貼回實作那一側的標籤 | 判準落差的分子。分母是貼過 `fac-evidence` 的筆數 |
+| `spec` 每一列的 `at` 與 `generated`、`approved` | 規格關卡上人的時間：一道 `generated` 到同一道 `approved` |
+
+**`actor` 分不出人與工人。** 工人用廠主的權杖，所以兩邊都是廠主的帳號。人的時間要看關卡兩端的時間差，不看是誰動的。
+
+它不印標題、內文與留言。退回的理由要一行的時候，記任務編號就好，不要去翻原文。
 
 ## 2. 邊界
 
@@ -214,6 +231,6 @@ span 只有工人的動作，沒有終端使用者寫的字。第 1 節照樣適
 
 第一版用第 1 節那條「只取結構化欄位」擋住。它是 skill 層的規則，所以它是最弱的那一層 —— 工人會忘。
 
-**這一條遲早要往上推。** 推到哪一層還沒決定。
+**這一條遲早要往上推。** GitHub 那一半已經推到架構層：你只拿得到 `.factory/gh-events.py`，它不印任何人寫的字。產品那一半還靠 `monitor.sources` 的指令自己濾，推到哪一層還沒決定。
 
 <!-- fac:shared:end -->

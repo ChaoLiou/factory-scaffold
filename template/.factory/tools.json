@@ -98,11 +98,12 @@
         "Read",
         "Grep",
         "Glob",
-        "Write",
-        "Edit",
-        "Bash(gh issue create:*)"
+        "Edit(docs/factory-log.md)",
+        "Edit(.factory/tmp/**)",
+        "Bash(gh issue create:*)",
+        "Bash(.factory/gh-events.py:*)"
       ],
-      "why": "它寫帳本、開新任務。監控來源的指令由 factory.json 宣告，所以那幾條要另外加進 run-worker.sh"
+      "why": "它寫帳本、開新任務。讀 GitHub 只透過 .factory/gh-events.py：它只印編號、狀態、時間、標籤事件與規格的三道狀態，不印標題、內文、留言 —— 「只取結構化欄位」因此是架構層。不給 gh issue list／view 與 gh api：前者帶得出全文，後者的規則只比對開頭，給了讀就給了 -X DELETE（腳手架 #55）。Edit 收到帳本與 .factory/tmp/，它改不了那支腳本。監控來源的指令由 factory.json 宣告，所以那幾條要另外加進 run-worker.sh"
     },
     "fac-improve-triage": {
       "allow": [
