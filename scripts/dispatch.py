@@ -22,6 +22,8 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -69,6 +71,12 @@ NEEDS_DECLARATIONS = {"fac-implement", "fac-verify"}
 
 # 工人撞到用量上限的樣子。它發生在任何副作用之前，所以重派是安全的（#6）。
 LIMIT_RE = re.compile(r"hit your .{0,40}limit|usage limit|rate limit", re.I)
+
+# 可以並行的站。實作站各在自己的 worktree，審查站只讀。數量看 factory.json 的 dispatch.parallel。
+PARALLEL_OK = {"fac-implement", "fac-review"}
+
+# 並行時寫 dispatch-state.json、dispatch-outcome.json 與印輸出要排隊。
+WRITE_LOCK = threading.Lock()
 
 # 貼回任務的工人輸出，最多幾行。
 TAIL_LINES = 40
@@ -285,7 +293,7 @@ def placeholders(factory: Path):
     return out
 
 
-def run_worker(argv, cwd):
+def run_worker(argv, cwd, prefix=""):
     """起工人，輸出照樣印出來，同時留最後幾行與被擋的動作。
 
     派工要拿它判斷工人怎麼結束的。被擋的動作不靠工人自述（#15）。"""
@@ -298,8 +306,9 @@ def run_worker(argv, cwd):
     except OSError as e:
         return 127, [f"起不了工人：{e}"], []
     for line in proc.stdout:
-        sys.stdout.write(line)
-        sys.stdout.flush()
+        with WRITE_LOCK:
+            sys.stdout.write(prefix + line)
+            sys.stdout.flush()
         line = line.rstrip("\n")
         if line.startswith(BLOCKED_PREFIX):
             blocked.append(line[len(BLOCKED_PREFIX):])
@@ -521,6 +530,45 @@ def signature(label, spec):
     return f"{label}|{spec.get('phase', '')}|{marks}"
 
 
+def finish(factory: Path, conf, state, outcomes, job, prefix):
+    """起一個工人，等它結束，判斷它怎麼結束的。並行時好幾個同時跑，寫檔要上鎖。"""
+    number, skill, sig, argv, cwd, tree = job
+    key = str(number)
+    try:
+        code, tail, blocked = run_worker(argv, cwd, prefix)
+    finally:
+        if tree and (conf.get("isolation") or {}).get("remove_after", True):
+            drop_worktree(factory, tree)
+
+    # 工人怎麼結束的。看結束碼，也看任務有沒有往前（#6、#18）。
+    at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    if any(LIMIT_RE.search(l) for l in tail):
+        # 用量上限發生在任何副作用之前。撤掉簽名，下一輪重派。
+        result = "limit"
+        with WRITE_LOCK:
+            state.pop(key, None)
+            save_state(factory, state)
+        print(f"{prefix}       撞到用量上限。撤掉簽名，下一輪重派")
+    else:
+        now = current_signature(factory, number)
+        if code != 0:
+            result = "failed"
+        elif now == sig:
+            result = "stopped"
+        else:
+            result = "advanced"
+        if result in ("failed", "stopped"):
+            print(f"{prefix}       工人{'失敗了' if result == 'failed' else '停下來了'}。貼一則留言到 #{number}")
+            report(factory, number, skill, result, code, tail, blocked)
+        elif blocked:
+            print(f"{prefix}       工人被擋了 {len(blocked)} 次。貼一則留言到 #{number}")
+            report(factory, number, skill, result, code, tail, blocked)
+    with WRITE_LOCK:
+        outcomes[key] = {"signature": sig, "skill": skill, "result": result,
+                         "exit": code, "blocked": len(blocked), "at": at}
+        save_json(factory, OUTCOME_FILE, outcomes)
+
+
 def main(argv):
     if len(argv) < 2 or argv[1] not in {"table", "plan", "run"}:
         die(__doc__)
@@ -556,6 +604,8 @@ def main(argv):
     gaps = None
     repo = None
     worker = os.environ.get("FAC_WORKER_CMD") or conf["worker"]["command"]
+    parallel = max(1, int((conf.get("dispatch") or {}).get("parallel", 1) or 1))
+    later = []
 
     for number, label, skill, note in jobs:
         key = str(number)
@@ -623,37 +673,19 @@ def main(argv):
         # 開 PR、貼評論、部署都有副作用。見 docs/factory.md 5.5.4。
         state[key] = sig
         save_state(factory, state)
-        try:
-            code, tail, blocked = run_worker(argv, cwd)
-        finally:
-            if tree and (conf.get("isolation") or {}).get("remove_after", True):
-                drop_worktree(factory, tree)
-
-        # 工人怎麼結束的。看結束碼，也看任務有沒有往前（#6、#18）。
-        at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-        if any(LIMIT_RE.search(l) for l in tail):
-            # 用量上限發生在任何副作用之前。撤掉簽名，下一輪重派。
-            result = "limit"
-            state.pop(key, None)
-            save_state(factory, state)
-            print(f"       撞到用量上限。撤掉簽名，下一輪重派")
+        job = (number, skill, sig, argv, cwd, tree)
+        if parallel > 1 and skill in PARALLEL_OK:
+            later.append(job)
         else:
-            now = current_signature(factory, number)
-            if code != 0:
-                result = "failed"
-            elif now == sig:
-                result = "stopped"
-            else:
-                result = "advanced"
-            if result in ("failed", "stopped"):
-                print(f"       工人{'失敗了' if result == 'failed' else '停下來了'}。貼一則留言到 #{number}")
-                report(factory, number, skill, result, code, tail, blocked)
-            elif blocked:
-                print(f"       工人被擋了 {len(blocked)} 次。貼一則留言到 #{number}")
-                report(factory, number, skill, result, code, tail, blocked)
-        outcomes[key] = {"signature": sig, "skill": skill, "result": result,
-                         "exit": code, "blocked": len(blocked), "at": at}
-        save_json(factory, OUTCOME_FILE, outcomes)
+            finish(factory, conf, state, outcomes, job, prefix="")
+
+    if later:
+        # 實作站各在自己的 worktree，審查站只讀。這兩站並行不互相踩。
+        # 分辨與規格不並行：它們在工作目錄裡寫、規格站還要推預設分支。
+        print(f"\n並行   {len(later)} 個工人，一次最多 {parallel} 個")
+        with ThreadPoolExecutor(max_workers=parallel) as pool:
+            list(pool.map(lambda j: finish(factory, conf, state, outcomes, j,
+                                           prefix=f"#{j[0]} │ "), later))
 
     if action != "run":
         print("\n這是 plan。要真的派工加 run。")

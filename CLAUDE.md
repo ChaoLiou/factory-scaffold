@@ -363,6 +363,10 @@ factory-console 跑完三個功能、約二十塊子任務之後，回頭修腳�
 | 派工與 `run-worker.sh` 之間**只有兩個約定**：結束碼，與 `fac-blocked:` 那幾行 | 一邊共用、一邊工廠自己的，約定要少而明白。被擋幾次由派工收，因為工人的自述不可信。見 `docs/factory.md` 5.5.5.6 |
 | `run-worker.sh` 範本帶**寫法守則、container、動作紀錄**，仍然是工廠自己的 | factory-console 在本地長出來的，不收回範本下一座工廠會從頭撞一次。container 預設一站都不開；Dockerfile 的基底映像是產品技術，留成佔位字串 |
 | 允許清單**擋寫入與外部動作，不保證擋讀取** | Claude Code 對它判定為唯讀的指令不看清單。要擋讀取的地方要靠別的層。見 `docs/security.md` 3.6.6 |
+| **CI 骨架的合併前檢查蓋好了**：`.github/workflows/factory-checks.yml` 加 `.factory/ci.py`，整檔共用 | 跑在工人的映像裡，所以骨架不裝任何產品技術。`checks.json` 還有 `{{` 就紅。分支保護改成要求它，而且 `strict` |
+| 工人映像的基底**是 `factory.json` 的一格**，`base_image` | 它是產品技術的那一半。CI 與工人共用同一個映像，換技術棧只改那一格 |
+| 派工**並行只開實作站與審查站**，`dispatch.parallel` 預設 1 | 前者各在自己的 worktree，後者只讀。分辨與規格在工作目錄裡寫 |
+| **合併不進派工** | 驗證關卡的點頭是合併。派工代按就是空關卡 |
 
 ---
 
@@ -396,7 +400,7 @@ factory-console 跑完三個功能、約二十塊子任務之後，回頭修腳�
 
 1. ~~一個平台帳號~~ — **不需要了。**預覽跑在 CI 上，建廠不挑平台。見 2026-12-02 補。
 2. 要不要蓋在一個現成的 agent 閘道器上（調查過 OpenClaw：自架、十種以上聊天頻道、YAML 工作流引擎、關卡可以等幾天）。**兩條理由讓它看起來不合**：它的入口層價值是聊天頻道，而那是 L1 才需要的；它的工作流引擎據文件不能分支也不能迴圈，而這條產線有三條回頭的箭頭。**兩條都還沒實證。**
-3. 建廠產線第 2 站剩的兩件：**CI 骨架的 workflow 檔**，與**一個跑得起來的空產品**。分支保護八條與三份宣告的欄位都定了。不再等挑平台，現在就寫得出來。workflow 檔要包含 CI 上那個驗證 job：誰觸發它、它怎麼起工人、證據怎麼帶回 repo。見 `docs/factory-setup.md` 第 7 節。
+3. 建廠產線第 2 站剩的兩件：**CI 上的驗證 job**，與**一個跑得起來的空產品**。CI 骨架的合併前檢查 2026-12-04 蓋好了。驗證 job 要定：誰觸發它、它怎麼起工人、證據怎麼帶回 repo。見 `docs/factory-setup.md` 第 7 節。
 4. 層級要怎麼加進一個本來假設廠主是工程師的產品產線。
 5. 腳手架自己的帳本檔名與格式。見 `docs/factory-setup.md` 第 6 節。
 6. **拆除漏掉的資源誰來掃。** 閒置掃描要獨立跑，不能掛在拆除流程後面 —— 漏掉的 worktree 不會叫。預覽不在這一題 —— 它跟著 CI 機器一起丟掉。見 `docs/factory.md` 4.1 第三條。
@@ -460,7 +464,11 @@ factory-scaffold/
       factory.json              ✓ 工廠宣告。這座工廠的跑法
       dispatch.py               ✓ 派工。整檔共用，雜湊守它
       push-spec.sh              ✓ 規格站唯一拿得到的 git。整檔共用
+      ci.py                     ✓ 合併前檢查。跑 checks.json。整檔共用
       run-worker.sh             ✓ 起一個工人。**這座工廠自己的**，不是共用層
+      worker/                   ✓ 工人的映像與動作紀錄。這座工廠自己的
+    .github/workflows/
+      factory-checks.yml        ✓ CI 骨架。整檔共用
     .claude/skills/
       fac-intake/SKILL.md       ✓ 入口站
       fac-triage/SKILL.md       ✓ 分辨站

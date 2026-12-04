@@ -7,9 +7,10 @@
     "fresh_process_per_round": true,
     "container": {
       "image": "factory-worker",
-      "build": "docker build --build-arg BASE_IMAGE={{WORKER_BASE_IMAGE}} --build-arg CLAUDE_VERSION=$(claude --version | cut -d' ' -f1) -t factory-worker .factory/worker",
+      "base_image": "{{WORKER_BASE_IMAGE}}",
+      "build": "python3 .factory/ci.py build",
       "skills": [],
-      "note": "列在 skills 的站跑在 container 裡，只看得到工廠目錄、worktree 與兩把權杖。預設一站都不列。要開先填 BASE_IMAGE（照 docs/tech-spec.md 選一個 Debian 系的映像）、跑一次 build，再把站名加進 skills。驗證站要瀏覽器，這個映像沒有"
+      "note": "列在 skills 的站跑在 container 裡，只看得到工廠目錄、worktree 與兩把權杖。預設一站都不列。base_image 照 docs/tech-spec.md 選一個 Debian 系的映像，產品技術的執行環境由它帶。CI 的合併前檢查也跑在這個映像裡，所以它一定要填。要讓工人跑在 container 裡，跑一次 build，再把站名加進 skills。驗證站要瀏覽器，這個映像沒有"
     }
   },
 
@@ -23,7 +24,8 @@
     "poll": "manual",
     "monitor_every_rounds": 1,
     "improve_every_days": 7,
-    "note": "排程不是一個服務。派工看工廠帳本的最後一列，自己算該不該跑監控與外迴圈。"
+    "parallel": 1,
+    "note": "排程不是一個服務。派工看工廠帳本的最後一列，自己算該不該跑監控與外迴圈。parallel 是一輪最多同時起幾個實作站或審查站的工人，其他站一次一個"
   },
 
   "browser": {

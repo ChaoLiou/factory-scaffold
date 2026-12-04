@@ -287,7 +287,8 @@
 | 操作產品與錄影的工具 | `factory.json` 的 `browser` | 產不出證據 |
 | 部署怎麼觸發 | `docs/tech-spec.md` 的「部署」那一節 | 上線站停在那裡 |
 | 監控從哪讀資料 | `factory.json` 的 `monitor.sources` | 監控站什麼都看不到 |
-| CI 四項的指令 | `checks.json` 的 `ci` | CI 綠得沒有意義 |
+| CI 四項的指令 | `checks.json` 的 `ci` | CI 綠得沒有意義。CI 骨架看到 `{{` 會直接紅 |
+| 工人的映像的基底 | `factory.json` 的 `worker.container.base_image` | CI 起不來。合併前檢查跑在這個映像裡 |
 | 排程 | `factory.json` 的 `dispatch`，加上一行 cron 跑 `dispatch.py run` | 監控與外迴圈永遠不跑。沒有 cron 的話每一站都要廠主手動推一下。見 `docs/factory.md` 5.5.5.1 |
 | 動作紀錄存在哪 | `factory.json` 的 `trace` | 外迴圈與監控站看不到工人怎麼做到的 |
 | 語意 diff 的工具 | `factory.json` 的 `diff` | 審查站的五點被換行與縮排的噪音淹掉 |
@@ -464,12 +465,12 @@ flowchart LR
 | `required_linear_history` | true | 回滾要能一步退回。線性歷史讓那一步存在 |
 | `required_conversation_resolution` | true | 合併之前至少要碰過那些留言。那是讓「按通過」的成本不為零的其中一條 |
 | `dismiss_stale_reviews` | true | 新的 commit 推上去，舊的審查結果不算 |
-| `required_status_checks` | **先是 null** | CI 骨架還沒蓋。它一出現就要把那四項填進 `contexts` |
+| `required_status_checks` | `contexts: ["factory-checks"]`，**`strict: true`** | CI 骨架的那一個 job。`strict` 讓 PR 先跟上預設分支才合併得了 —— 並行的幾塊陸續合併之後，沒跟上的那一塊檢查的是過時的那一份 |
 | `enforce_admins` | false | 廠主要能在工廠卡住的時候自己出手。這是刻意留的逃生門。**工人用廠主的權杖，所以工人也走得過這道門。** 規格站推 `specs/` 就是靠它，見 `security.md` 3.6.5 |
 
-**最後兩列是現在的狀態，不是終點。**
+**最後一列是現在的狀態，不是終點。**
 
-`required_status_checks` 是空的，表示「CI 紅不准上」這條**現在沒有被 GitHub 擋住** —— 它只寫在 `fac-ship` 的第二個確認裡。那是 rules 層，而資安那四項該在 CI 層。見 `security.md` 第 2 節。
+`required_status_checks` 原本是 null，「CI 紅不准上」只寫在 `fac-ship` 的第二個確認裡，是 rules 層。2026-12-04 CI 骨架蓋好之後它回到 CI 層：`.github/workflows/factory-checks.yml` 在工人的映像裡跑 `checks.json`，紅了而 `red_blocks_merge` 是 true 就擋。見 `security.md` 第 2 節。
 
 `required_conversation_resolution` 對證據那則留言有沒有效，要在第一個真的 PR 上確認。它擋的是 review thread，而證據是一般留言。
 
@@ -651,7 +652,7 @@ flowchart LR
 ## 7. 還沒定的事
 
 1. 第 3 站「接合約」的三項各自的實際指令。它們跟著起始技術棧走，所以空產品寫出來才寫得出來。不再等挑平台。
-2. **CI 上那個驗證 job 的形狀。** 誰觸發它、它怎麼起工人、證據怎麼從那台機器帶回 repo。它是 CI 骨架的一部分。
+2. **CI 上那個驗證 job 的形狀。** 誰觸發它、它怎麼起工人、證據怎麼從那台機器帶回 repo。CI 骨架的另一半（合併前檢查）2026-12-04 蓋好了，就差這一個 job。它要一個帶瀏覽器的映像，factory-console 用 Playwright 的官方映像，並用 `--network container:<預覽>` 共用 localhost。
 3. 第 6 站交付給 L1 的那個連結是什麼。聊天管道還沒決定，判準見 `factory.md` 4.2.1。
 4. 腳手架的帳本檔名與格式。
 5. 廠主的帳號安全要不要變成建廠產線的一站。見 `security.md` 第 6 節第 3 項。

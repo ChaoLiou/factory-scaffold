@@ -871,12 +871,20 @@ L1 與 L2 要重新看這一節。**它依賴「審查關卡的人看得懂 diff
 
 範本的 `run-worker.sh` 起 `claude -p --output-format stream-json`，經 `.factory/worker/stream-view.py` 翻成一行一句，動作存進 `.factory/runs/`，最後印那幾行 `fac-blocked:`。要跑在 container 裡，看 `factory.json` 的 `worker.container`。這些都是起始值，工廠可以改，但兩個約定不能掉。
 
+#### 5.5.5.7 一次起好幾個工人
+
+`factory.json` 的 `dispatch.parallel` 大於 1 時，實作站與審查站的工人在同一輪裡並行，最多那麼多個。實作站各在自己的 worktree，審查站只讀，兩者不互相踩。輸出每一行前面標任務編號。
+
+分辨、規格、入口照舊一次一個：它們在工作目錄裡寫，規格站還要推預設分支。
+
+**合併不在派工裡。** factory-console 的串接腳本會在審查 clean 之後代為合併，那是廠主當場授權的。驗證關卡的點頭是合併，派工代按就是空關卡。合併前的檢查交給 CI 骨架，見 `docs/factory-setup.md` 4.1.4。
+
 #### 5.5.5.5 還沒做的
 
 | 缺 | 卡在什麼 |
 |---|---|
 | `fac-ship` 的觸發 | 「廠主合併了 PR」不是標籤。要另外問 GitHub 的 PR 狀態 |
-| 合併前檢查、一次起好幾個工人 | 見腳手架 #25 |
+| 驗證站在 CI 上的 job | 見 `docs/factory-setup.md` 第 7 節第 2 項 |
 
 ### 5.6 爆炸半徑與回滾
 
