@@ -452,6 +452,24 @@ def waiting_on(factory: Path, repo: str, number: int):
 SPEC_STAGES = ("requirements", "design", "tasks")
 
 
+def open_children(factory: Path, number: int):
+    """規格拆出的子任務還有哪幾筆開著。讀 GitHub 的 sub-issue，不讀內文（#20）。
+
+    回 None 表示讀不到，或一筆都沒掛 —— 兩種都不知道該不該收尾，所以不派。"""
+    done = subprocess.run(
+        ["gh", "issue", "view", str(number), "--json", "subIssues",
+         "--jq", ".subIssues"],
+        cwd=factory, capture_output=True, text=True,
+    )
+    if done.returncode != 0:
+        return None
+    d = json.loads(done.stdout or "{}")
+    nodes = d.get("nodes") or []
+    if not nodes or d.get("totalCount", 0) > len(nodes):
+        return None
+    return [n["number"] for n in nodes if n.get("state") == "OPEN"]
+
+
 def spec_for(factory: Path, number: int):
     """這筆任務的 spec.json。用 spec.json 裡的 issue 欄位對，不從目錄名猜。"""
     for path in sorted((factory / "specs").glob("*/spec.json")):
@@ -540,6 +558,16 @@ def main(argv):
         if waiting:
             print(f"#{number:<5} {label:22} 不派工。等廠主核准 {waiting}")
             continue
+        if spec and spec.get("phase") == "implementing":
+            # 拆完了，子任務在跑。全部關了才叫規格站回來收尾（fac-spec 6.2）。
+            children = open_children(factory, number)
+            if children is None:
+                print(f"#{number:<5} {label:22} 不派工。implementing，但讀不到掛在它底下的子任務")
+                continue
+            if children:
+                ids = "、".join(f"#{n}" for n in children)
+                print(f"#{number:<5} {label:22} 不派工。在等子任務 {ids}")
+                continue
         if skill in WAIT_FOR_BLOCKERS:
             repo = repo or repo_name(factory)
             blockers = waiting_on(factory, repo, number)

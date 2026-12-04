@@ -141,6 +141,8 @@ EARS 的價值是**句型固定，所以讀得出來驗不驗得了**。寫不�
 
 它的用途在 `tasks.md`：每個任務標 `_Boundary: X_`，然後一個 Boundary 可以拆成一張子 issue。沒有 Boundary，大功能就拆不成能派工的任務。
 
+子 issue 用 GitHub 的 sub-issue 掛在原任務底下，先後用 blocked-by，不寫在內文。原任務留在 `fac-needs-spec`，子 issue 全部關了才由規格站收尾。拆法要過的兩關與推之前的自檢見 `fac-spec` 5.3、5.4。
+
 ### 5.2 Full Block 與 Summary Only
 
 第 6 節的每一塊標一個深度：
