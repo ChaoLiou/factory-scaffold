@@ -1,6 +1,6 @@
 ---
 name: fac-review
-description: 審查站。在一個乾淨 session 裡讀 PR 的 diff，產出一份風險說明：最多五點，標出廠主這次該看哪幾行。它不判通過與否，也不合併。帶 fac-in-pr 標籤的 PR 用它。
+description: 審查站。在一個乾淨 session 裡讀 PR 的 diff，產出一份風險說明：最多五點，標出廠主這次該看哪幾行。它不判通過與否，也不合併。帶 fac-in-pr 標籤的任務用它。
 ---
 
 # 審查站
@@ -47,7 +47,7 @@ description: 審查站。在一個乾淨 session 裡讀 PR 的 diff，產出一�
 | 標出這次碰到了什麼 | 寫「通過」或「不通過」 |
 | 排序並寫最多五點 | 合併 PR |
 | 零點就標 clean | 逐行評論 |
-| 貼 `fac-review-clean` 或 `fac-review-flagged` | 自己改 code |
+| 在任務上貼 `fac-review-clean` 或 `fac-review-flagged` | 自己改 code |
 
 **你不決定能不能合併。** 那是驗證關卡之後廠主的事。
 
@@ -159,7 +159,7 @@ diff 做了「不包含」那一節寫明不做的事 → 列出來。
 <做了不包含的事，或「照範圍」>
 ```
 
-貼 `fac-review-flagged`。
+在任務上貼 `fac-review-flagged`，撕掉 `fac-in-pr`。PR 不貼狀態標籤。
 
 一點都沒有的時候：
 
@@ -173,7 +173,7 @@ clean。這次沒有要你看的東西。
 照過的：權限、資料遷移、金流、五條架構規則、不變量、測試、依賴。
 ```
 
-貼 `fac-review-clean`。
+在任務上貼 `fac-review-clean`，撕掉 `fac-in-pr`。
 
 **clean 要列出你照過什麼。** 不列的話廠主分不出「真的沒事」與「你沒看」。
 

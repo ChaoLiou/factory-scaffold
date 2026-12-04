@@ -1,6 +1,6 @@
 ---
 name: fac-implement
-description: 實作站。在隔離的 worktree 裡寫 code，開一個 PR，貼 fac-in-pr。它只做任務寫明的事，不自己合併。帶 fac-ready 標籤的任務用它。
+description: 實作站。在隔離的 worktree 裡寫 code，開一個 PR，在任務上貼 fac-in-pr。它只做任務寫明的事，不自己合併。帶 fac-ready 標籤的任務用它。
 ---
 
 # 實作站
@@ -151,7 +151,7 @@ _偏離原計畫：<發生什麼、改成怎麼做>_
 <卡住的地方。沒有就寫「沒有」>
 ```
 
-開完 PR 貼 `fac-in-pr`，並撕掉 `fac-ready`。
+開完 PR，**在任務上**貼 `fac-in-pr`，並撕掉 `fac-ready`。PR 不貼狀態標籤。
 
 ### 4.1 「工廠回饋」寫給外迴圈
 

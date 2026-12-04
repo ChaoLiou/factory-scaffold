@@ -11,13 +11,15 @@
 # 它做的事，依序：
 #   1. 驗 <feature> 是一個目錄名，不是路徑。specs/<feature>/spec.json 要存在。
 #   2. 確認在預設分支上，而且本機沒有還沒推的 commit。有就停 —— 不替廠主推他的東西。
-#   3. 只 commit specs/<feature>/。暫存區裡別的東西原樣留著。
-#   4. 落後 origin 就先 rebase。衝突就停，不猜。
-#   5. push。
+#   3. 有改動才蓋 spec.json 的 updated_at。工人沒有時鐘，它寫的時間是猜的。
+#   4. 只 commit specs/<feature>/。暫存區裡別的東西原樣留著。
+#   5. 落後 origin 就先 rebase。衝突就停，不猜。
+#   6. push。
 #
 # 沒有改動就什麼都不做，exit 0。派工會重跑，這一步要冪等。見 docs/factory.md 5.5.4。
 #
 # commit 訊息由 spec.json 組，工人不寫：「#<issue> 規格：<phase>」。
+# updated_at 也由這裡蓋，工人不寫。同一個道理：工人寫的是它以為的，這裡寫的是發生的。
 #
 # 用法：.factory/push-spec.sh <feature>
 
@@ -60,11 +62,24 @@ git fetch --quiet origin "$branch"
 ahead=$(git rev-list --count "origin/$branch..HEAD")
 [[ $ahead -eq 0 ]] || fail "本機 $branch 有 $ahead 個還沒推的 commit。那不是規格站的東西，不替廠主推。停下來"
 
-git add -A -- "$dir"
-if git diff --cached --quiet -- "$dir"; then
+# 先看有沒有改動，再蓋時間。反過來的話，蓋時間本身就是一個改動，重跑永遠不會是空的。
+if [[ -z $(git status --porcelain -- "$dir") ]]; then
   echo "push-spec：$dir 沒有改動，不 commit"
   exit 0
 fi
+
+python3 -c '
+import json, sys
+from datetime import datetime, timezone
+path = sys.argv[1]
+d = json.load(open(path, encoding="utf-8"))
+d["updated_at"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+with open(path, "w", encoding="utf-8") as f:
+    json.dump(d, f, ensure_ascii=False, indent=2)
+    f.write("\n")
+' "$dir/spec.json"
+
+git add -A -- "$dir"
 
 # 帶路徑的 commit 只收這個目錄。暫存區裡別的東西不會跟著進去。
 git commit --quiet -m "$msg" -- "$dir"

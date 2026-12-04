@@ -8,13 +8,14 @@
 這支程式是派工表唯一的機器可讀副本。表本身的規格在
 腳手架的 docs/factory.md 5.5。改這裡要連那裡一起改。
 
-它預設只印出「會派什麼」，不真的起工人。要真的派工得給
-FAC_WORKER_CMD，而且加 --run。
+它預設只印出「會派什麼」，不真的起工人。要真的派工用 run。
+起工人的指令讀 .factory/factory.json 的 worker.command。
+FAC_WORKER_CMD 有給的話蓋過它，沒給不用給。
 
 用法：
     dispatch.py table                  印出派工表。不需要 GitHub
     dispatch.py plan   [<工廠目錄>]    問 GitHub，印出會派什麼
-    dispatch.py run    [<工廠目錄>]    真的派。需要 FAC_WORKER_CMD
+    dispatch.py run    [<工廠目錄>]    真的派
 """
 
 import json
@@ -408,7 +409,7 @@ def main(argv):
                 drop_worktree(factory, tree)
 
     if action != "run":
-        print("\n這是 plan。要真的派工加 run，而且給 FAC_WORKER_CMD。")
+        print("\n這是 plan。要真的派工加 run。")
     return 0
 
 

@@ -56,6 +56,8 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 **一筆任務同時只帶一個狀態標籤。** 貼新的就撕掉舊的。
 
+**狀態標籤只貼在任務上，PR 不帶。** 派工只讀任務。
+
 | 狀態標籤 | 意思 |
 |---|---|
 | `fac-triage` | 待分辨 |

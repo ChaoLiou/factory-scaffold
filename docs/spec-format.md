@@ -51,7 +51,7 @@ specs/<feature>/
   "feature_name": "<feature>",
   "language": "zh-TW",
   "created_at": "<ISO 8601>",
-  "updated_at": "<ISO 8601>",
+  "updated_at": "<push-spec.sh 蓋>",
   "phase": "initialized",
   "approvals": {
     "requirements": { "generated": false, "approved": false },

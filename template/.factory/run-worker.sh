@@ -48,7 +48,9 @@ exec claude -p "載入 $skill 這份 skill，然後用它處理任務 #$task。
 照那份 skill 的硬規則做。它沒寫的事不要做。
 做不到的時候停下來回報，不要找替代寫法繞過去。
 
-要送多行文字上 GitHub 時，先寫進 .factory/tmp/ 底下的檔案，再用 --body-file。" \
+要送多行文字上 GitHub 時，先寫進 .factory/tmp/ 底下的檔案，再用 --body-file。
+
+找檔案用 find，找內容用 grep。一次一條，不接管線。" \
   --allowedTools "${allowed[@]}" \
   --output-format text \
   < /dev/null
