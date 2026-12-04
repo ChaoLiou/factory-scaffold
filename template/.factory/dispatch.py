@@ -48,11 +48,15 @@ NOT_BY_LABEL = [
 
 KIND_LABELS = {"fac-kind-bug", "fac-kind-feature", "fac-kind-copy", "fac-kind-chore"}
 STATE_FILE = ".factory/dispatch-state.json"
+CHECKS_FILE = ".factory/checks.json"
 FACTORY_FILE = ".factory/factory.json"
 LEDGER = "docs/factory-log.md"
 
 # 要在隔離的 worktree 裡跑的站。
 NEEDS_WORKTREE = {"fac-implement"}
+
+# 有 blocked-by 還開著就不派的站。分辨、規格不用等，實作要等。
+WAIT_FOR_BLOCKERS = {"fac-implement"}
 
 
 def die(msg):
@@ -177,8 +181,26 @@ def save_state(factory: Path, state):
     )
 
 
+def git(args, cwd, check=True):
+    return subprocess.run(["git", *args], cwd=cwd, check=check,
+                          capture_output=True, text=True)
+
+
+def dirty(tree: Path) -> bool:
+    """worktree 裡有沒 commit 的改動。"""
+    out = git(["status", "--porcelain"], tree, check=False).stdout
+    return bool(out.strip())
+
+
 def make_worktree(factory: Path, conf, number: int) -> Path:
-    """實作站跑在隔離的 worktree。派工建，跑完移除。"""
+    """實作站跑在隔離的 worktree。派工建，跑完移除。
+
+    三種起點，照順序看：
+
+    1. 上一輪留下、沒 commit 的 worktree：接著用。成果不丟（腳手架 #21）。
+    2. PR 分支已經在 GitHub 上：從它開。這是退回的一輪，在既有 PR 上修（#16）。
+    3. 都沒有：從預設分支開新的。
+    """
     root = (conf.get("isolation") or {}).get("worktree_root") or ""
     if not root or root.startswith("{{"):
         die("factory.json 的 isolation.worktree_root 還沒填。"
@@ -186,19 +208,85 @@ def make_worktree(factory: Path, conf, number: int) -> Path:
     base = (factory / root).resolve()
     base.mkdir(parents=True, exist_ok=True)
     tree = base / f"task-{number}"
-    if tree.exists():
-        die(f"{tree} 已經在了。前一輪沒清乾淨，先看一眼再決定，不要蓋掉。")
     branch = f"task/{number}"
-    subprocess.run(
-        ["git", "worktree", "add", "-b", branch, str(tree)],
-        cwd=factory, check=True, capture_output=True, text=True,
-    )
+
+    if tree.exists():
+        head = git(["rev-parse", "--abbrev-ref", "HEAD"], tree, check=False).stdout.strip()
+        if head != branch:
+            die(f"{tree} 已經在了，但不在 {branch} 上（在 {head or '不明'}）。"
+                "先看一眼再決定，不要蓋掉。")
+        print(f"       接著用上一輪留下的 worktree" + ("（有沒 commit 的改動）" if dirty(tree) else ""))
+        return tree
+
+    remote = git(["ls-remote", "--heads", "origin", branch], factory, check=False).stdout.strip()
+    local = git(["rev-parse", "--verify", "--quiet", f"refs/heads/{branch}"], factory, check=False).returncode == 0
+    if remote:
+        git(["fetch", "-q", "origin", branch], factory)
+        upstream = f"origin/{branch}"
+        if local and git(["merge-base", "--is-ancestor", branch, upstream], factory, check=False).returncode != 0:
+            # 本機分支有 GitHub 上沒有的 commit。用本機的，不要蓋掉。
+            print(f"       本機的 {branch} 有沒推上去的 commit，從本機的開")
+            git(["worktree", "add", str(tree), branch], factory)
+        else:
+            print(f"       PR 分支已經在 GitHub 上，從 {upstream} 開。這是退回的一輪")
+            git(["worktree", "add", "-B", branch, str(tree), upstream], factory)
+    elif local:
+        print(f"       本機已有 {branch}，從它開")
+        git(["worktree", "add", str(tree), branch], factory)
+    else:
+        git(["worktree", "add", "-b", branch, str(tree)], factory)
     return tree
 
 
+def install(factory: Path, tree: Path) -> bool:
+    """在 worktree 裡裝依賴。新 worktree 沒有依賴，工人第一次跑測試就失敗（#26）。
+
+    指令讀 checks.json 的 commands.install。那是產品技術，派工不知道它是什麼。
+    它沒有副作用，重跑也一樣，所以放在記簽名之前：失敗了不記，下一輪再試。"""
+    path = factory / CHECKS_FILE
+    if not path.is_file():
+        return True
+    cmd = ((json.loads(path.read_text(encoding="utf-8")).get("commands") or {})
+           .get("install") or "")
+    if not cmd or cmd.startswith("{{"):
+        return True
+    print(f"       裝依賴：{cmd}")
+    done = subprocess.run(cmd, shell=True, cwd=tree, capture_output=True, text=True)
+    if done.returncode != 0:
+        tail = "\n".join((done.stdout + done.stderr).strip().splitlines()[-8:])
+        print(f"       裝依賴失敗，這一輪不起工人：\n{tail}")
+        return False
+    return True
+
+
 def drop_worktree(factory: Path, tree: Path):
-    subprocess.run(["git", "worktree", "remove", "--force", str(tree)],
-                   cwd=factory, check=False, capture_output=True)
+    """跑完移除。有沒 commit 的改動就留著，不用 --force（#21）。
+
+    工人停下來沒 commit，成果就在那裡。刪掉等於丟掉。下一輪派工會接著用它。"""
+    if dirty(tree):
+        print(f"       {tree} 有沒 commit 的改動，留著。下一輪接著用")
+        return
+    git(["worktree", "remove", str(tree)], factory, check=False)
+
+
+def repo_name(factory: Path) -> str:
+    return gh(["repo", "view", "--json", "nameWithOwner"], factory)["nameWithOwner"]
+
+
+def waiting_on(factory: Path, repo: str, number: int):
+    """這筆任務在等哪幾筆還開著的任務。看 GitHub 的 blocked-by，不看內文（#1）。
+
+    規格站拆出的幾塊有先後。一起貼 fac-ready 的話，派工會並行開工，
+    後面那一塊在前面那一塊還沒合併時就開始寫，只能猜介面。"""
+    done = subprocess.run(
+        ["gh", "api", f"repos/{repo}/issues/{number}/dependencies/blocked_by",
+         "--jq", '[.[] | select(.state == "open") | .number]'],
+        cwd=factory, capture_output=True, text=True,
+    )
+    if done.returncode != 0:
+        # 讀不到就當作不知道。印出來讓人看見，不要當成沒有在等。
+        return None
+    return json.loads(done.stdout or "[]")
 
 
 SPEC_STAGES = ("requirements", "design", "tasks")
@@ -265,6 +353,7 @@ def main(argv):
         return 0
 
     state = load_state(factory)
+    repo = None
     worker = os.environ.get("FAC_WORKER_CMD") or conf["worker"]["command"]
 
     for number, label, skill, note in jobs:
@@ -281,6 +370,16 @@ def main(argv):
         if waiting:
             print(f"#{number:<5} {label:22} 不派工。等廠主核准 {waiting}")
             continue
+        if skill in WAIT_FOR_BLOCKERS:
+            repo = repo or repo_name(factory)
+            blockers = waiting_on(factory, repo, number)
+            if blockers is None:
+                print(f"#{number:<5} {label:22} 不派工。讀不到 blocked-by，不知道它在不在等")
+                continue
+            if blockers:
+                ids = "、".join(f"#{n}" for n in blockers)
+                print(f"#{number:<5} {label:22} 不派工。在等 {ids}")
+                continue
         sig = signature(label, spec)
         if state.get(key) == sig:
             print(f"#{number:<5} {label:22} 已經派過了，跳過。{skill}")
@@ -295,6 +394,9 @@ def main(argv):
             tree = make_worktree(factory, conf, number)
             cwd = tree
             print(f"       worktree {tree}")
+            if not install(factory, tree):
+                drop_worktree(factory, tree)
+                continue
         # 起工人之前先記，不是之後。起到一半掛掉也不會被派第二次 ——
         # 開 PR、貼評論、部署都有副作用。見 docs/factory.md 5.5.4。
         state[key] = sig
