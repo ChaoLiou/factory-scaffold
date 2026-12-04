@@ -420,11 +420,14 @@ def make_worktree(factory: Path, conf, number: int) -> Path:
     return tree
 
 
-def install(factory: Path, tree: Path) -> bool:
+def install(factory: Path, tree: Path, conf, skill: str) -> bool:
     """在 worktree 裡裝依賴。新 worktree 沒有依賴，工人第一次跑測試就失敗（#26）。
 
     指令讀 checks.json 的 commands.install。那是產品技術，派工不知道它是什麼。
-    它沒有副作用，重跑也一樣，所以放在記簽名之前：失敗了不記，下一輪再試。"""
+    它沒有副作用，重跑也一樣，所以放在記簽名之前：失敗了不記，下一輪再試。
+
+    **worktree 是工人寫的分支。** 裝依賴會跑分支裡的套件設定，所以它要跟工人跑在同一道牆後面（#37）。
+    這一站跑在 container 裡，裝依賴就在同一個映像裡跑，只掛 worktree，不給任何權杖。"""
     path = factory / CHECKS_FILE
     if not path.is_file():
         return True
@@ -432,8 +435,16 @@ def install(factory: Path, tree: Path) -> bool:
            .get("install") or "")
     if not cmd or cmd.startswith("{{"):
         return True
-    print(f"       裝依賴：{cmd}")
-    done = subprocess.run(cmd, shell=True, cwd=tree, capture_output=True, text=True)
+    c = (conf.get("worker") or {}).get("container") or {}
+    if skill in (c.get("skills") or []) and c.get("image"):
+        print(f"       裝依賴（在 {c['image']} 裡，不給權杖）：{cmd}")
+        argv = ["docker", "run", "--rm", "--user", f"{os.getuid()}:{os.getgid()}",
+                "-e", "HOME=/tmp", "-v", f"{tree}:{tree}", "-w", str(tree),
+                "--entrypoint", "bash", c["image"], "-c", cmd]
+        done = subprocess.run(argv, capture_output=True, text=True)
+    else:
+        print(f"       裝依賴（在這台機器上。工人寫的套件設定會用你的身分跑）：{cmd}")
+        done = subprocess.run(cmd, shell=True, cwd=tree, capture_output=True, text=True)
     if done.returncode != 0:
         tail = "\n".join((done.stdout + done.stderr).strip().splitlines()[-8:])
         print(f"       裝依賴失敗，這一輪不起工人：\n{tail}")
@@ -666,7 +677,7 @@ def main(argv):
             tree = make_worktree(factory, conf, number)
             cwd = tree
             print(f"       worktree {tree}")
-            if not install(factory, tree):
+            if not install(factory, tree, conf, skill):
                 drop_worktree(factory, tree)
                 continue
         # 起工人之前先記，不是之後。起到一半掛掉也不會被派第二次 ——
