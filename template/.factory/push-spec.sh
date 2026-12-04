@@ -14,7 +14,14 @@
 #   3. 有改動才蓋 spec.json 的 updated_at。工人沒有時鐘，它寫的時間是猜的。
 #   4. 只 commit specs/<feature>/。暫存區裡別的東西原樣留著。
 #   5. 落後 origin 就先 rebase。衝突就停，不猜。
-#   6. push。
+#   6. 再確認一次要推的只有 specs/<feature>/。不是就停。
+#   7. push，並把 GitHub 回的「繞過了哪些規則」照實印出來。
+#
+# 第 7 步是腳手架 #41。推預設分支會繞過「要走 PR」與「要過 factory-checks」，
+# 廠主 2026-12-02 接受了這兩條。接受不等於看不見：繞過的規則一律印出來，
+# 進動作紀錄。**繞過的規則不在這兩條裡就 exit 1** —— 那時已經推上去了，
+# 但派工看到非零會在任務上留言，廠主看得到。規則變多了要有人決定接不接受，不是這支腳本。
+# 推上去的規格會在預設分支上補跑 factory-checks，見 .github/workflows/factory-checks.yml。
 #
 # 沒有改動就什麼都不做，exit 0。派工會重跑，這一步要冪等。見 docs/factory.md 5.5.4。
 #
@@ -93,5 +100,28 @@ if ! git merge-base --is-ancestor "origin/$branch" HEAD; then
   }
 fi
 
-git push --quiet origin "HEAD:$branch"
+# 要推的只有剛剛那一個 commit，而且只碰這個目錄。第 2 步已經擋掉本機別的 commit，
+# 這裡再看一次實際的檔案清單：推的是檔案，不是 commit 數。
+outside=$(git diff --name-only "origin/$branch..HEAD" | grep -v -- "^$dir/" || true)
+[[ -z $outside ]] || {
+  git reset --quiet --soft "origin/$branch"
+  fail "要推的改動碰到 $dir/ 以外的檔案，沒推：$(echo $outside)"
+}
+
+out=$(git push --porcelain origin "HEAD:$branch" 2>&1) || {
+  echo "$out" >&2
+  fail "push 失敗。$dir 的 commit 留在本機，沒推上去。停下來回報"
+}
 echo "push-spec：$(git log -1 --format='%h %s') → origin/$branch"
+
+# GitHub 在繞過規則時回「Bypassed rule violations」，後面一條規則一行「- ...」。
+# 中間夾空的 remote: 行，行尾有空白。收到 remote: 段落結束為止。
+bypassed=$(printf '%s\n' "$out" | awk '
+  /Bypassed rule violation/ { on = 1; next }
+  on && !/^remote:/ { on = 0 }
+  on && sub(/^remote:[ \t]*-[ \t]*/, "") { sub(/[ \t]+$/, ""); print }')
+if [[ -n $bypassed ]]; then
+  unknown=$(printf '%s\n' "$bypassed" | grep -v -e 'must be made through a pull request' -e '^Required status check' || true)
+  while IFS= read -r rule; do echo "push-spec：繞過了預設分支的規則：$rule"; done <<< "$bypassed"
+  [[ -z $unknown ]] || fail "繞過的規則有廠主沒接受過的那幾條，上面列了。已經推上去了。停下來回報，讓廠主決定接不接受"
+fi
