@@ -140,7 +140,7 @@
   },
   "read_tools": {
     "allow": ["Grep", "Glob"],
-    "why": "每一站都給。它們是 Claude Code 自帶的唯讀工具。不給的話工人找東西只能用 bash 的 grep、sed、awk 串起來，串接裡只要有一段不在清單上整條就被拒。2026-12-03 factory-console 七輪 log：約 330 個動作有 40 個失敗或被擋，其中 1 次是直接回 No such tool available: Grep，十幾次是拼出來的讀取指令被擋"
+    "why": "每一站都給。它們是 Claude Code 自帶的唯讀工具。不給的話工人找東西只能用 bash 的 grep、sed、awk 串起來，串接裡只要有一段不在清單上整條就被拒。2026-12-03 factory-console 七輪 log：約 330 個動作有 40 個失敗或被擋，其中 1 次是直接回 No such tool available: Grep，十幾次是拼出來的讀取指令被擋。**但不是每一版 Claude Code 都有這兩個工具：2.1.335 沒有**，叫了回 No such tool available（factory-console，2026-12-03）。清單給一個不存在的工具等於沒給，留著無害。那一版找東西走 Bash 的 find 與 grep：Claude Code 判定為唯讀的指令不看清單就放行（見腳手架 #14），所以一次一條、不接管線 —— 接了管線就不一定被判成唯讀"
   },
   "body_files": {
     "path": ".factory/tmp/",

@@ -54,7 +54,7 @@ specs/<feature>/
   "issue": <任務編號>,
   "language": "zh-TW",
   "created_at": "<ISO 8601>",
-  "updated_at": "<ISO 8601>",
+  "updated_at": "<push-spec.sh 蓋>",
   "phase": "initialized",
   "approvals": {
     "requirements": { "generated": false, "approved": false },
@@ -68,6 +68,8 @@ specs/<feature>/
 
 **`issue` 一定要填。** 派工靠它找到這筆任務的 `spec.json`：產出了還沒核准就不派工，那是關卡。
 
+**`updated_at` 不要寫。** `push-spec.sh` 在 commit 之前蓋上。你沒有時鐘，寫了也是猜的。
+
 ### 2.1 寫完就推
 
 **GitHub 上的 `specs/<feature>/` 是唯一的真相。** 廠主在控制台核准或退回，那一下落成預設分支上的 commit。你寫的東西只留在工作目錄，廠主看不到，派工也會讀到舊的。
@@ -80,7 +82,7 @@ specs/<feature>/
 
 | | |
 |---|---|
-| 它做什麼 | 只 commit `specs/<feature>/`，然後 push 到預設分支。commit 訊息由 `spec.json` 組 |
+| 它做什麼 | 只 commit `specs/<feature>/`，然後 push 到預設分支。commit 訊息由 `spec.json` 組，`updated_at` 由它蓋 |
 | 寫法 | **就是上面那一行。** 不要加 `bash`、`./`，也不要跟別的指令用 `&&` 或 `;` 串在一起 —— 那樣會被權限擋下 |
 | 沒有改動 | 它什麼都不做。重跑是安全的 |
 | 失敗 | 它會說為什麼：不在預設分支、本機有別的還沒推的 commit、跟 GitHub 上的改動衝突。**停下來，在任務上留言照實回報。** 不要自己修 |
@@ -234,6 +236,8 @@ specs/<feature>/
 | tasks | 同上 | 同上 |
 
 三道都 `approved` 之後：`phase` 改成 `implementing` 並跑 `push-spec.sh`，然後把每個 Boundary 拆成子任務，各貼 `fac-ready`，再把這一筆原任務改成 `fac-ready` 或關掉。
+
+開子任務的寫法：每一份內文**直接寫成** `.factory/tmp/` 底下的一個檔案，再 `gh issue create --body-file <那個檔案>`。一筆一個檔案、一條指令。**不要寫腳本去產生內文或批次開任務** —— 執行腳本不在你的清單上，會被擋下來，多花廠主一輪。
 
 **前一道沒核准，不要產出下一道。** 設計建在沒核准的需求上，被退回的時候兩份一起重寫。
 
