@@ -7,3 +7,7 @@
 
 # 派工的執行狀態。記哪幾筆派過了，是這台機器上的事，不進版本控制。
 .factory/dispatch-state.json
+# 工人結束之後怎麼了：失敗、停下來、撞到用量上限。同上，這台機器上的事。
+.factory/dispatch-outcome.json
+# 同一時間只准一輪派工的鎖。
+.factory/dispatch-run.lock

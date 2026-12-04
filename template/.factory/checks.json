@@ -31,6 +31,9 @@
     }
   ],
 
+  "ci_when_personal_data_applicable": "{{STORES_OTHERS_PERSONAL_DATA}}",
+  "ci_when_personal_data_why": "建廠第 1 站第 4 題。答「會」填 true，下面兩條要填指令；答「不會」填 false，下面兩條留著不用填",
+
   "ci_when_personal_data": [
     {
       "blocks": "migration 悄悄多出像個資的欄位名",
