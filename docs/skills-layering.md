@@ -186,6 +186,7 @@ flowchart LR
 | `.factory/security.md` | 整個檔案 | 同上 |
 | `.factory/dispatch.py`、`.factory/tools.json` | 整個檔案 | 派工與工具權限是架構層。改了就等於改了每一站拿得到什麼 |
 | `.factory/push-spec.sh` | 整個檔案 | 規格站唯一拿得到的 git。工人寫不了它，雜湊再守一道 |
+| `.factory/preview.sh` | 整個檔案 | 驗證站唯一拿得到的預覽指令。它只跑合約宣告寫的那幾條 |
 | `.factory/ci.py`、`.github/workflows/factory-checks.yml` | 整個檔案 | CI 骨架。「要擋什麼」是共用的，「怎麼擋」在工廠自己的 `checks.json`。改了骨架就等於改了 CI 擋不擋 |
 | `.factory/trace.py` | 整個檔案 | 把動作紀錄轉成 span。skill 讀的格式定死，轉換每座各寫一份格式就分岔 |
 | `CLAUDE.md`、`CONTEXT.md` | **只算標記之間** | 混合檔案。標記外面本來就是那座工廠自己的 |
