@@ -372,6 +372,10 @@ factory-console 跑完三個功能、約二十塊子任務之後，回頭修腳�
 | **畫面在規格站的 requirements 那一道定。** 不是另一條路，也不是第四個關卡 | 廠主定的：「UI定版應該也是算在requirement上才對」。方案放 `specs/<feature>/ui/`、用 `push-spec.sh` 推、廠主在任務上回覆、核准就是定版、PR 只有實作那一次。見 `fac-spec` 3.4 |
 | 要廠主先看過畫面的功能**分辨站判複雜** | 畫面是產品決定，第 6 條不成立。只改字或樣式的 `fac-kind-copy` 不算 |
 | 實作站跑在 container 裡時，**派工裝依賴也在同一個映像裡跑**，只掛 worktree、不給權杖 | worktree 是工人寫的分支。在廠主機器上裝依賴，等於讓工人寫的套件設定繞過 container。見 `docs/factory.md` 5.5.5.4 |
+| 跨功能的依賴**掛那個功能的任務本身**，等它拆出子任務之後可以換成精確的那一筆 | 只寫在內文的話派工讀不到，會照錯的順序派。父任務關掉時那一塊一定做完了（#51） |
+| **還沒寫出來的那一道不能核准。** 廠主說「後面的都先核准」，規格站照樣一道一道停 | 預先核准就是空關卡的形狀：核准的時候沒有東西可以看（#52） |
+| 代設核准包成 **`.factory/approve-spec.sh`**，整檔共用，規格站拿不到 | 廠主在對話裡核准時，原本由 session 臨場改 `spec.json`，引不引原話看那一次。腳本一定帶原話與出處，進 commit 訊息也貼到任務上 |
+| **`push-spec.sh` 不推改了 `approved` 的版本** | 「`approved` 只有廠主能設」從 skill 層推到架構層。兩支推的那一段共用 `.factory/spec-git.sh`，檢查只寫一份。見 `docs/security.md` 3.6.5 |
 
 ---
 
@@ -469,6 +473,8 @@ factory-scaffold/
       factory.json              ✓ 工廠宣告。這座工廠的跑法
       dispatch.py               ✓ 派工。整檔共用，雜湊守它
       push-spec.sh              ✓ 規格站唯一拿得到的 git。整檔共用
+      approve-spec.sh           ✓ 代設核准。整檔共用
+      spec-git.sh               ✓ 上面兩支推規格的那一段。整檔共用
       ci.py                     ✓ 合併前檢查。跑 checks.json。整檔共用
       trace.py                  ✓ 動作紀錄轉成 span。整檔共用
       run-worker.sh             ✓ 起一個工人。**這座工廠自己的**，不是共用層

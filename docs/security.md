@@ -233,6 +233,10 @@ skill 裡寫「不要改 `fac-*`」是 skill 層 —— 它依賴工人記得。
 | `push-spec.sh` 把繞過的規則一條一行印出來 | 進動作紀錄。繞過了幾次、哪幾條，事後查得到 |
 | 繞過的規則不在接受過的兩條裡就 exit 1 | 「要走 PR」與「要過 `factory-checks`」以外的規則被繞過，派工會在任務上留言。規則變多了由廠主決定接不接受，不由腳本 |
 | 推之前再看一次要推的檔案，碰到 `specs/<feature>/` 以外就停 | 推的是檔案，不是 commit 數 |
+
+**它推不了核准。** 規格站寫得了 `spec.json`，所以它改得到 `approved`。「`approved` 只有廠主能設」原本只寫在 `fac-spec`，是 skill 層。現在 `push-spec.sh` 在 rebase 之後、push 之前比 origin 上的那一版與要推的那一版：任何一道的 `approved` 變了就不推（腳手架 #52）。
+
+廠主不在控制台時，核准走另一支 `.factory/approve-spec.sh`。它不在規格站的清單上。它只准把一道的 `approved` 從 `false` 改成 `true`，那一道要已經寫出來、前一道要已經核准，而且一定要帶廠主原話與出處。原話進 commit 訊息，也貼到任務上。兩支推的那一段共用 `.factory/spec-git.sh`，檢查只寫一份。
 | `factory-checks` 在預設分支上對 `specs/` 的 push 補跑一次 | 「預設分支一定過了 CI」事後成立。紅了在 commit 上看得到 |
 
 ruleset 對路徑開例外做不到 —— 「要走 PR」這一條不分路徑。改成開 PR 加自動合併，核准就要等 CI，控制台與派工在那段時間讀到不同的 `spec.json`，分岔換個地方發生。所以路還是直接推，只是不再靜默。

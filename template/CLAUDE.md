@@ -74,6 +74,18 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 上線之後關掉任務。沒有 `fac-shipped` —— 關掉任務本身就是那個狀態。
 
+### 廠主在對話裡說核准
+
+廠主不在控制台前面，在對話裡說「這一道核准」時，**你替他跑**：
+
+```
+.factory/approve-spec.sh <feature> <requirements|design|tasks> --quote "<廠主原話>" --source "<在哪裡說的>"
+```
+
+原話照實貼，一個字都不改。它只改那一道的 `approved`，並在任務上留言。不要手動改 `spec.json` 的 `approved`。
+
+**還沒寫出來的那一道不能核准。** 廠主說「後面的都先核准」，就回他：每一道寫好會停下來，請看過再說。
+
 ### 簡單任務不經過規格關卡
 
 分辨站判「簡單」的時候，那筆任務跳過規格關卡。
