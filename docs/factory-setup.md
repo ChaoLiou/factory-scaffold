@@ -274,7 +274,9 @@
 
 ### 3.1 驗收清單
 
-第 5 站逐格檢查。**每一格都要有值。**
+第 5 站逐格檢查。**每一格都要有值。** 機械的那一半：`.factory/` 底下的 JSON 不准再有 `{{`。不適用的格子填 `"applicable": false`，不要留佔位字串。
+
+漏了這一步的工廠，派工會在實作站與驗證站前面擋下來（`docs/factory.md` 5.5.5.3 第五條）。但那時已經在跑第一筆產品任務了。
 
 | 跑哪一站要的 | 填在哪 | 空的會怎樣 |
 |---|---|---|
@@ -286,7 +288,7 @@
 | 部署怎麼觸發 | `docs/tech-spec.md` 的「部署」那一節 | 上線站停在那裡 |
 | 監控從哪讀資料 | `factory.json` 的 `monitor.sources` | 監控站什麼都看不到 |
 | CI 四項的指令 | `checks.json` 的 `ci` | CI 綠得沒有意義 |
-| 排程 | `factory.json` 的 `dispatch` | 監控與外迴圈永遠不跑 |
+| 排程 | `factory.json` 的 `dispatch`，加上一行 cron 跑 `dispatch.py run` | 監控與外迴圈永遠不跑。沒有 cron 的話每一站都要廠主手動推一下。見 `docs/factory.md` 5.5.5.1 |
 | 動作紀錄存在哪 | `factory.json` 的 `trace` | 外迴圈與監控站看不到工人怎麼做到的 |
 | 語意 diff 的工具 | `factory.json` 的 `diff` | 審查站的五點被換行與縮排的噪音淹掉 |
 | 要不要開 skill 自動最佳化 | `factory.json` 的 `improve` | 外迴圈不知道要不要先跑最佳化工具。預設 `none` 也算有值 |
@@ -585,6 +587,8 @@ flowchart LR
 |---|---|
 | 掃 migration 有沒有新增像個資的欄位名 | 悄悄多出一欄身分證號 |
 | 每張存別人資料的表必須有保留期限欄位 | 資料無限期堆積 |
+
+這兩條在 `checks.json` 的 `ci_when_personal_data`。開不開看旁邊那一格 `ci_when_personal_data_applicable`：答「會」填 `true`，答「不會」填 `false`。
 
 ### 4.4.3 rules 層
 
