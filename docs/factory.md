@@ -295,14 +295,31 @@ flowchart LR
 
 | | 定了什麼 |
 |---|---|
-| 格式 | **OpenTelemetry 的 span。** 一輪一個 trace，一站一個 span。欄位照 OpenInference 的語意慣例 |
+| 格式 | **OpenTelemetry 的 span。** 一筆任務一個 trace，一站跑一輪一個 span，每個工具呼叫一個子 span。欄位照 OpenInference 的語意慣例 |
 | 主鍵 | span 上帶**任務編號**與 commit。監控站開任務時用它回推是哪一次改動 |
-| 存在哪 | `factory.json` 的 `trace.backend`。**預設 `files`**：OTLP JSON 檔案，放在 repo 的 `.factory/traces/` |
+| 誰寫 | **`run-worker.sh` 在工人結束之後包在外面寫**，叫共用的 `.factory/trace.py`。不靠工人記得寫 |
+| 存在哪 | `factory.json` 的 `trace.backend`。**預設 `files`**：OTLP JSON 檔案，放在 repo 目錄的 `.factory/traces/`，**不進版本控制** |
 | 其他後端 | Langfuse、MLflow 這類。要開帳號，有些要錢，所以不是預設 |
 
 **選現成標準，不自創格式。** 自創的格式只有這個 repo 的 skill 讀得懂，換一個看的工具就要重寫。
 
-預設存在 repo，理由跟預覽一樣：不用開帳號。代價也一樣要寫清楚 —— repo 公開的話，動作紀錄跟著公開。見 `factory-setup.md` 2.3.0.1。
+預設存在 repo 目錄，理由跟預覽一樣：不用開帳號。
+
+**它不進版本控制**，跟 `.factory/runs/` 一樣是這台機器上的事。進版本控制就要每一輪推一次預設分支，而那條路繞過分支保護（腳手架 #41）。代價是只有這台機器看得到 —— 要跨機器看，就換成外部後端。
+
+#### 2.5.1 span 怎麼寫
+
+factory-console 跑了一百多輪、`.factory/traces/` 一直是空的，才發現格式定了、寫入沒接（腳手架 #39）。
+
+| | 怎麼定 | 為什麼 |
+|---|---|---|
+| 誰寫 | `run-worker.sh`，工人結束之後 | 工人自己寫要靠它記得。包在外面，連工人掛掉的那一輪都有 span |
+| 從哪轉 | `.factory/runs/<run>.jsonl`，原樣留著當原料 | 它已經在了。工人的推理在那裡就丟掉了，所以 span 裡也不會有 |
+| 轉換在哪 | **`.factory/trace.py`，整檔共用** | 格式是 skill 讀的。每座工廠各寫一份轉換，格式就分岔 |
+| 跑哪一份 | 主 repo 的那一份，不是 worktree 的 | worktree 是工人寫的分支。它改過的程式不該在工人結束之後、在 container 外面跑 |
+| 寫不成 | 印警告，不改結束碼 | 動作紀錄寫不成不該讓一輪工作變成失敗 |
+
+`run-worker.sh` 是工廠自己的，所以接上那一行要每座工廠自己做一次。`.factory/runs/` 的格式是它跟 `trace.py` 之間的約定，寫在 `trace.py` 開頭。
 
 ### 2.6 語意 diff 用 difftastic
 
@@ -1137,7 +1154,7 @@ L1 的廠主不可以改 skill，也看不到 PR。
 
 ### 9.2 2.5 到 2.7 定了工具，沒定接法
 
-1. **動作紀錄的 span 誰寫。** 工人自己寫，還是 `run-worker.sh` 包在外面寫。後者不靠工人記得，比較硬。
+1. ~~**動作紀錄的 span 誰寫。**~~ **已定：`run-worker.sh` 包在外面寫**，見 2.5.1。外部後端的接法還沒定：選了 `files` 以外的後端，現在什麼都不寫。
 2. **審查站怎麼跑 difftastic。** 它現在只拿得到 `gh pr diff`。要跑 difftastic 得先取出兩個 commit，而且 `.factory/tools.json` 要多給一條權限。
 3. **生產錯誤怎麼對到任務編號。** 生產環境的錯誤不帶任務編號。最簡單的做法是監控站開任務時附上最近一次上線的任務編號與 commit。
 

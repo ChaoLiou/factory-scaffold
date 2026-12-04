@@ -368,6 +368,7 @@ factory-console 跑完三個功能、約二十塊子任務之後，回頭修腳�
 | 派工**並行只開實作站與審查站**，`dispatch.parallel` 預設 1 | 前者各在自己的 worktree，後者只讀。分辨與規格在工作目錄裡寫 |
 | **合併不進派工** | 驗證關卡的點頭是合併。派工代按就是空關卡 |
 | 規格站繞過分支保護**照舊接受，但不再靜默**。`push-spec.sh` 印出繞過的規則，不是「要走 PR」與「要過 `factory-checks`」就 exit 1；`factory-checks` 在預設分支上對 `specs/` 補跑 | 接受的是那兩條，不是所有規則。ruleset 對路徑開不了例外，開 PR 加自動合併會讓分岔換個地方發生。見 `docs/security.md` 3.6.5 |
+| 動作紀錄的 span **由 `run-worker.sh` 在工人結束之後寫**，轉換是共用的 `.factory/trace.py`。**`.factory/traces/` 不進版本控制** | 不靠工人記得寫。轉換各寫一份格式就分岔。進版本控制就要每一輪推一次預設分支。見 `docs/factory.md` 2.5.1 |
 | 實作站跑在 container 裡時，**派工裝依賴也在同一個映像裡跑**，只掛 worktree、不給權杖 | worktree 是工人寫的分支。在廠主機器上裝依賴，等於讓工人寫的套件設定繞過 container。見 `docs/factory.md` 5.5.5.4 |
 
 ---
@@ -410,7 +411,7 @@ factory-console 跑完三個功能、約二十塊子任務之後，回頭修腳�
 8. **測試會不會失敗要不要量。** mutation testing 算得出一個數字。要不要變成 CI 的第五項檢查，還沒定。
 9. **重播集存在哪、怎麼跑。** 格式與位置還沒定，而且它要等第一批任務跑完才有案例。見 `docs/factory.md` 7.2。
 10. **`run-worker.sh` 那段 prompt 夠不夠。** 它現在是一段文字叫工人載入某一份 skill。`claude` 沒有 `--skill` 旗標，所以沒有更硬的綁法。要跑過幾次才知道工人會不會載錯或漏載。
-11. **infra 工具定了，接法沒定。** span 由誰寫、審查站怎麼拿到 difftastic 的權限、生產錯誤怎麼對回任務編號。見 `docs/factory.md` 9.2。
+11. **infra 工具定了，接法沒定。** span 由誰寫 2026-12-04 定了。審查站怎麼拿到 difftastic 的權限、生產錯誤怎麼對回任務編號。見 `docs/factory.md` 9.2。
 12. **工人是管理員。** 它用廠主的權杖，所以拿到 `git push` 的站都繞得過分支保護。規格站用 `push-spec.sh` 收窄了，實作站的 `Bash(git:*)` 還沒有。見 `docs/security.md` 第 8 節。
 **L1 才需要解的五題不列在這裡。** 它們在廠主不是你的時候才咬人，連同「為什麼現在不解」一起記在 `docs/security.md` 第 7 節。不要把它們當成待辦。
 
@@ -467,6 +468,7 @@ factory-scaffold/
       dispatch.py               ✓ 派工。整檔共用，雜湊守它
       push-spec.sh              ✓ 規格站唯一拿得到的 git。整檔共用
       ci.py                     ✓ 合併前檢查。跑 checks.json。整檔共用
+      trace.py                  ✓ 動作紀錄轉成 span。整檔共用
       run-worker.sh             ✓ 起一個工人。**這座工廠自己的**，不是共用層
       worker/                   ✓ 工人的映像與動作紀錄。這座工廠自己的
     .github/workflows/
