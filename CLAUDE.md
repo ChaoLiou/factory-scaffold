@@ -475,13 +475,9 @@ factory-scaffold/
       factory.json              ✓ 工廠宣告。這座工廠的跑法
       dispatch.py               ✓ 派工。整檔共用，雜湊守它
       push-spec.sh              ✓ 規格站唯一拿得到的 git。整檔共用
-<<<<<<< HEAD
       approve-spec.sh           ✓ 代設核准。整檔共用
       spec-git.sh               ✓ 上面兩支推規格的那一段。整檔共用
-||||||| 5b8c02b
-=======
       preview.sh                ✓ 驗證站唯一拿得到的預覽指令。只跑合約宣告。整檔共用
->>>>>>> origin/master
       ci.py                     ✓ 合併前檢查。跑 checks.json。整檔共用
       trace.py                  ✓ 動作紀錄轉成 span。整檔共用
       run-worker.sh             ✓ 起一個工人。**這座工廠自己的**，不是共用層
