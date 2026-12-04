@@ -16,9 +16,16 @@
 #   5. 只 commit specs/<feature>/，連同 ui/ 底下的畫面方案。暫存區裡別的東西原樣留著。
 #   6. 落後 origin 就先 rebase。衝突就停，不猜。
 #   7. 再確認一次要推的只有 specs/<feature>/。不是就停。
-#   8. push，並把 GitHub 回的「繞過了哪些規則」照實印出來。
+#   8. 再確認一次要推的那一版沒有改任何一道的 approved。改了就停。
+#   9. push，並把 GitHub 回的「繞過了哪些規則」照實印出來。
 #
-# 第 8 步是腳手架 #41。推預設分支會繞過「要走 PR」與「要過 factory-checks」，
+# 第 1、2 步與第 5 步以後在 spec-git.sh，approve-spec.sh 也用同一份。
+#
+# 第 8 步是腳手架 #52。「approved 只有廠主能設」原本只寫在 fac-spec，是 skill 層。
+# 規格站寫得了 spec.json，所以它改得到 approved。擋在這裡就是架構層：
+# 它推得上去的只有這一支，而這一支不推改了核准的版本。
+#
+# 第 9 步是腳手架 #41。推預設分支會繞過「要走 PR」與「要過 factory-checks」，
 # 廠主 2026-12-02 接受了這兩條。接受不等於看不見：繞過的規則一律印出來，
 # 進動作紀錄。**繞過的規則不在這兩條裡就 exit 1** —— 那時已經推上去了，
 # 但派工看到非零會在任務上留言，廠主看得到。規則變多了要有人決定接不接受，不是這支腳本。
@@ -38,7 +45,9 @@
 
 set -euo pipefail
 
-fail() { echo "push-spec：$*" >&2; exit 1; }
+SPEC_GIT_NAME=push-spec
+. "$(dirname -- "${BASH_SOURCE[0]}")/spec-git.sh"
+fail() { spec_git_fail "$@"; }
 
 usage="用法：$0 <feature> [--remove <ui/ 底下的路徑>]..."
 [[ $# -ge 1 ]] || fail "$usage"
@@ -51,15 +60,7 @@ while [[ $# -gt 0 ]]; do
   shift 2
 done
 
-# 目錄名，不是路徑。不准斜線，不准以點開頭 —— 擋掉 ..、/、隱藏目錄。
-[[ $feature =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || fail "「$feature」不是一個 feature 名。只准英數、點、底線、連字號，開頭要是英數"
-
-here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
-root=$(cd -- "$here/.." && pwd)
-cd -- "$root"
-
-dir="specs/$feature"
-[[ -f $dir/spec.json ]] || fail "找不到 $dir/spec.json"
+spec_git_init "$feature"
 
 msg=$(python3 -c '
 import json, sys
@@ -69,19 +70,6 @@ if not isinstance(issue, int) or not phase:
     sys.exit("spec.json 少了 issue 或 phase。派工靠 issue 找到它，不填不推")
 print(f"#{issue} 規格：{phase}")
 ' "$dir/spec.json") || exit 1
-
-# 預設分支。origin/HEAD 沒設就問 GitHub。
-branch=$(git symbolic-ref --quiet --short refs/remotes/origin/HEAD 2>/dev/null | sed 's#^origin/##' || true)
-[[ -n $branch ]] || branch=$(gh repo view --json defaultBranchRef -q .defaultBranchRef.name)
-[[ -n $branch ]] || fail "查不到預設分支"
-
-current=$(git symbolic-ref --quiet --short HEAD || true)
-[[ $current == "$branch" ]] || fail "現在在「${current:-detached}」，不在預設分支 $branch。停下來"
-
-git fetch --quiet origin "$branch"
-
-ahead=$(git rev-list --count "origin/$branch..HEAD")
-[[ $ahead -eq 0 ]] || fail "本機 $branch 有 $ahead 個還沒推的 commit。那不是規格站的東西，不替廠主推。停下來"
 
 # 刪淘汰的方案。全部驗過才動手：一個不合格就一個都不刪。
 # 路徑是相對 ui/ 的。不准絕對路徑、不准 ..、不准點開頭的段 —— 只能落在 ui/ 底下。
@@ -117,42 +105,4 @@ with open(path, "w", encoding="utf-8") as f:
     f.write("\n")
 ' "$dir/spec.json"
 
-git add -A -- "$dir"
-
-# 帶路徑的 commit 只收這個目錄。暫存區裡別的東西不會跟著進去。
-git commit --quiet -m "$msg" -- "$dir"
-
-if ! git merge-base --is-ancestor "origin/$branch" HEAD; then
-  # 有人在 GitHub 上先動了，例如控制台的核准。rebase 上去，保持線性歷史。
-  git -c rebase.autoStash=true rebase --quiet "origin/$branch" || {
-    git rebase --abort || true
-    git reset --quiet --soft HEAD~1
-    fail "rebase 到 origin/$branch 衝突了。$dir 的改動還在工作目錄，沒推。停下來回報"
-  }
-fi
-
-# 要推的只有剛剛那一個 commit，而且只碰這個目錄。第 2 步已經擋掉本機別的 commit，
-# 這裡再看一次實際的檔案清單：推的是檔案，不是 commit 數。
-outside=$(git diff --name-only "origin/$branch..HEAD" | grep -v -- "^$dir/" || true)
-[[ -z $outside ]] || {
-  git reset --quiet --soft "origin/$branch"
-  fail "要推的改動碰到 $dir/ 以外的檔案，沒推：$(echo $outside)"
-}
-
-out=$(git push --porcelain origin "HEAD:$branch" 2>&1) || {
-  echo "$out" >&2
-  fail "push 失敗。$dir 的 commit 留在本機，沒推上去。停下來回報"
-}
-echo "push-spec：$(git log -1 --format='%h %s') → origin/$branch"
-
-# GitHub 在繞過規則時回「Bypassed rule violations」，後面一條規則一行「- ...」。
-# 中間夾空的 remote: 行，行尾有空白。收到 remote: 段落結束為止。
-bypassed=$(printf '%s\n' "$out" | awk '
-  /Bypassed rule violation/ { on = 1; next }
-  on && !/^remote:/ { on = 0 }
-  on && sub(/^remote:[ \t]*-[ \t]*/, "") { sub(/[ \t]+$/, ""); print }')
-if [[ -n $bypassed ]]; then
-  unknown=$(printf '%s\n' "$bypassed" | grep -v -e 'must be made through a pull request' -e '^Required status check' || true)
-  while IFS= read -r rule; do echo "push-spec：繞過了預設分支的規則：$rule"; done <<< "$bypassed"
-  [[ -z $unknown ]] || fail "繞過的規則有廠主沒接受過的那幾條，上面列了。已經推上去了。停下來回報，讓廠主決定接不接受"
-fi
+spec_git_commit_push "$msg"

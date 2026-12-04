@@ -374,6 +374,10 @@ factory-console 跑完三個功能、約二十塊子任務之後，回頭修腳�
 | **工人映像裝了瀏覽器**（Playwright 與 Chromium，版本是 `factory.json` 的 `browser.version`）。CI 的驗證 job 蓋好之前，**驗證站跑在工人的一次性 container 裡**，預覽也在那裡起 | 廠主定的：「工人映像加瀏覽器」（#53）。驗證站一直沒有地方跑，factory-console 合併的 PR 都沒有證據。外面連不到、碰不到生產、跑完就丟三條照樣成立，少的是筆電關機照跑。CI 的 job 之後用同一個映像 |
 | 驗證站**只透過 `.factory/preview.sh` 跑合約宣告的指令**，寫檔只開到 `.factory/evidence/` 與 `.factory/tmp/` | 合約的指令是產品技術，允許清單寫不出來。寫檔不收窄的話它改得了 `contract.json`，等於能跑任意指令 |
 | 實作站跑在 container 裡時，**派工裝依賴也在同一個映像裡跑**，只掛 worktree、不給權杖 | worktree 是工人寫的分支。在廠主機器上裝依賴，等於讓工人寫的套件設定繞過 container。見 `docs/factory.md` 5.5.5.4 |
+| 跨功能的依賴**掛那個功能的任務本身**，等它拆出子任務之後可以換成精確的那一筆 | 只寫在內文的話派工讀不到，會照錯的順序派。父任務關掉時那一塊一定做完了（#51） |
+| **還沒寫出來的那一道不能核准。** 廠主說「後面的都先核准」，規格站照樣一道一道停 | 預先核准就是空關卡的形狀：核准的時候沒有東西可以看（#52） |
+| 代設核准包成 **`.factory/approve-spec.sh`**，整檔共用，規格站拿不到 | 廠主在對話裡核准時，原本由 session 臨場改 `spec.json`，引不引原話看那一次。腳本一定帶原話與出處，進 commit 訊息也貼到任務上 |
+| **`push-spec.sh` 不推改了 `approved` 的版本** | 「`approved` 只有廠主能設」從 skill 層推到架構層。兩支推的那一段共用 `.factory/spec-git.sh`，檢查只寫一份。見 `docs/security.md` 3.6.5 |
 
 ---
 
@@ -471,7 +475,13 @@ factory-scaffold/
       factory.json              ✓ 工廠宣告。這座工廠的跑法
       dispatch.py               ✓ 派工。整檔共用，雜湊守它
       push-spec.sh              ✓ 規格站唯一拿得到的 git。整檔共用
+<<<<<<< HEAD
+      approve-spec.sh           ✓ 代設核准。整檔共用
+      spec-git.sh               ✓ 上面兩支推規格的那一段。整檔共用
+||||||| 5b8c02b
+=======
       preview.sh                ✓ 驗證站唯一拿得到的預覽指令。只跑合約宣告。整檔共用
+>>>>>>> origin/master
       ci.py                     ✓ 合併前檢查。跑 checks.json。整檔共用
       trace.py                  ✓ 動作紀錄轉成 span。整檔共用
       run-worker.sh             ✓ 起一個工人。**這座工廠自己的**，不是共用層
