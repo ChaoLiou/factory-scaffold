@@ -92,8 +92,9 @@ def main():
                     c.get("text", "") for c in content or [] if isinstance(c, dict))
                 low = text.lower()
                 # 被允許清單擋下，或叫了一個這一版沒有的工具。兩種都是撞牆。
-                denied = ("permission" in low or "requires approval" in low
-                          or "no such tool" in low)
+                # 只看失敗的結果：成功的結果裡也會有這些字，例如 diff 改到 tools.json。
+                denied = bool(block.get("is_error")) and (
+                    "permission" in low or "requires approval" in low or "no such tool" in low)
                 if denied:
                     blocked.append(calls.get(block.get("tool_use_id"), "?"))
                 if block.get("is_error"):
