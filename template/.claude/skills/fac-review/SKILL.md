@@ -82,6 +82,7 @@ description: 審查站。在一個乾淨 session 裡讀 PR 的 diff，產出一�
 | 不變量 | 它是驗證站的判準來源 |
 | 刪掉的測試 | 看不見的退步 |
 | 新增的依賴 | 供應鏈 |
+| 改了 `.factory/checks.json` 或 `.factory/contract.json` | 前者決定 CI 擋什麼、派工裝依賴跑什麼；後者決定驗證站錄什麼。把一條檢查改成永遠綠，CI 就不會紅給你看 |
 
 ### 3.2 不要列的
 
