@@ -367,6 +367,7 @@ factory-console 跑完三個功能、約二十塊子任務之後，回頭修腳�
 | 工人映像的基底**是 `factory.json` 的一格**，`base_image` | 它是產品技術的那一半。CI 與工人共用同一個映像，換技術棧只改那一格 |
 | 派工**並行只開實作站與審查站**，`dispatch.parallel` 預設 1 | 前者各在自己的 worktree，後者只讀。分辨與規格在工作目錄裡寫 |
 | **合併不進派工** | 驗證關卡的點頭是合併。派工代按就是空關卡 |
+| 規格站繞過分支保護**照舊接受，但不再靜默**。`push-spec.sh` 印出繞過的規則，不是「要走 PR」與「要過 `factory-checks`」就 exit 1；`factory-checks` 在預設分支上對 `specs/` 補跑 | 接受的是那兩條，不是所有規則。ruleset 對路徑開不了例外，開 PR 加自動合併會讓分岔換個地方發生。見 `docs/security.md` 3.6.5 |
 | 實作站跑在 container 裡時，**派工裝依賴也在同一個映像裡跑**，只掛 worktree、不給權杖 | worktree 是工人寫的分支。在廠主機器上裝依賴，等於讓工人寫的套件設定繞過 container。見 `docs/factory.md` 5.5.5.4 |
 
 ---
