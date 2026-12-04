@@ -378,6 +378,7 @@ factory-console 跑完三個功能、約二十塊子任務之後，回頭修腳�
 | **還沒寫出來的那一道不能核准。** 廠主說「後面的都先核准」，規格站照樣一道一道停 | 預先核准就是空關卡的形狀：核准的時候沒有東西可以看（#52） |
 | 代設核准包成 **`.factory/approve-spec.sh`**，整檔共用，規格站拿不到 | 廠主在對話裡核准時，原本由 session 臨場改 `spec.json`，引不引原話看那一次。腳本一定帶原話與出處，進 commit 訊息也貼到任務上 |
 | **`push-spec.sh` 不推改了 `approved` 的版本** | 「`approved` 只有廠主能設」從 skill 層推到架構層。兩支推的那一段共用 `.factory/spec-git.sh`，檢查只寫一份。見 `docs/security.md` 3.6.5 |
+| 監控站讀 GitHub **只透過 `.factory/gh-events.py`**，整檔共用。它只印編號、狀態、時間、標籤事件與規格的三道狀態 | 不給 `gh api`：規則只比對開頭，給了讀就給了寫。不給 `gh issue view`：它帶得出全文。「只取結構化欄位」的 GitHub 那一半因此推到架構層（#55） |
 
 ---
 
@@ -478,6 +479,7 @@ factory-scaffold/
       approve-spec.sh           ✓ 代設核准。整檔共用
       spec-git.sh               ✓ 上面兩支推規格的那一段。整檔共用
       preview.sh                ✓ 驗證站唯一拿得到的預覽指令。只跑合約宣告。整檔共用
+      gh-events.py              ✓ 監控站唯一拿得到的 GitHub。只印結構化欄位。整檔共用
       ci.py                     ✓ 合併前檢查。跑 checks.json。整檔共用
       trace.py                  ✓ 動作紀錄轉成 span。整檔共用
       run-worker.sh             ✓ 起一個工人。**這座工廠自己的**，不是共用層
