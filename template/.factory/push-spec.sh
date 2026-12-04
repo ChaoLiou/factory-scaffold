@@ -12,7 +12,7 @@
 #   1. 驗 <feature> 是一個目錄名，不是路徑。specs/<feature>/spec.json 要存在。
 #   2. 確認在預設分支上，而且本機沒有還沒推的 commit。有就停 —— 不替廠主推他的東西。
 #   3. 有改動才蓋 spec.json 的 updated_at。工人沒有時鐘，它寫的時間是猜的。
-#   4. 只 commit specs/<feature>/。暫存區裡別的東西原樣留著。
+#   4. 只 commit specs/<feature>/，連同 ui/ 底下的畫面方案。暫存區裡別的東西原樣留著。
 #   5. 落後 origin 就先 rebase。衝突就停，不猜。
 #   6. 再確認一次要推的只有 specs/<feature>/。不是就停。
 #   7. push，並把 GitHub 回的「繞過了哪些規則」照實印出來。
