@@ -66,13 +66,26 @@ worker=(claude -p "載入 $skill 這份 skill，然後用它處理任務 #$task�
   --allowedTools "${allowed[@]}" \
   --output-format stream-json --verbose)
 
-# 每一輪的動作存一份，在 .factory/runs/。不進版本控制。
-# 推理文字丟掉，動作留著。轉成 OpenTelemetry 的 span 還沒接，見腳手架 docs/factory.md 9.2。
+# 每一輪的動作存一份，在 .factory/runs/。不進版本控制。推理文字丟掉，動作留著。
+# 工人結束之後由這裡包在外面轉成 OpenTelemetry 的 span，不靠工人自己記得寫（腳手架 #39）。
+# 轉換是共用的 .factory/trace.py，格式才不會每座工廠各一份。.factory/runs/ 留著當原料。
 root=$(cd -- "$here/.." && pwd)
 # worktree 的 .git 指回主 repo 的 .git。紀錄要寫在主 repo，因為 worktree 跑完就被派工移除。
 main_root=$(cd -- "$(git -C "$root" rev-parse --path-format=absolute --git-common-dir)/.." && pwd)
 mkdir -p "$main_root/.factory/runs"
 run_log="$main_root/.factory/runs/$(date +%Y%m%d-%H%M%S)-${skill}-${task}.jsonl"
+commit_start=$(git -C "$root" rev-parse HEAD 2>/dev/null || true)
+
+# 用主 repo 的 trace.py，不用 worktree 裡那一份：worktree 是工人寫的分支，
+# 它改過的程式不該在工人結束之後、在廠主的機器上、在 container 外面跑。
+# 寫不成只印警告。動作紀錄寫不成不該讓一輪工作變成失敗。
+finish() {
+  python3 "$main_root/.factory/trace.py" "$run_log" --root "$main_root" \
+    --skill "$skill" --task "$task" --exit "$1" \
+    --commit-start "$commit_start" --commit-end "$(git -C "$root" rev-parse HEAD 2>/dev/null || true)" \
+    || echo "警告：動作紀錄沒轉成 span" >&2
+  exit "$1"
+}
 
 # 哪幾站跑在 container 裡，看 factory.json 的 worker.container.skills。
 # 不在清單上的在本機跑。範本預設一站都不列。
@@ -90,8 +103,8 @@ if [[ -z $image ]]; then
   st=("${PIPESTATUS[@]}")
   set -e
   # 工人自己掛了就用它的結束碼；不然用 stream-view 的（結果是錯誤就非零）。
-  (( st[0] != 0 )) && exit "${st[0]}"
-  exit "${st[1]}"
+  (( st[0] != 0 )) && finish "${st[0]}"
+  finish "${st[1]}"
 fi
 
 # ── container ──
@@ -129,10 +142,15 @@ export GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL
 export GIT_COMMITTER_NAME=$GIT_AUTHOR_NAME GIT_COMMITTER_EMAIL=$GIT_AUTHOR_EMAIL
 
 # HOME 指到 /tmp：--user 給的 uid 在映像裡沒有家目錄，claude 要一個寫得進去的地方。
-exec docker run --rm --init --name "$name" \
+# 不用 exec：container 結束之後還要轉 span。
+set +e
+docker run --rm --init --name "$name" \
   --label fac.skill="$skill" --label fac.task="$task" \
   --user "$(id -u):$(id -g)" -e HOME=/tmp \
   "${mounts[@]}" -w "$PWD" \
   -e GH_TOKEN -e CLAUDE_CODE_OAUTH_TOKEN -e FAC_RUN_LOG="$run_log" \
   -e GIT_AUTHOR_NAME -e GIT_AUTHOR_EMAIL -e GIT_COMMITTER_NAME -e GIT_COMMITTER_EMAIL \
   "$image" "${worker[@]}" < /dev/null
+status=$?
+set -e
+finish "$status"

@@ -56,7 +56,7 @@
     "format": "opentelemetry",
     "backend": "files",
     "path": ".factory/traces",
-    "note": "動作紀錄。格式定死：一輪一個 trace，一站一個 span，帶任務編號與 commit。backend 可以換成外部後端，預設 files 不用開帳號。repo 公開的話它跟著公開。"
+    "note": "動作紀錄。格式定死：一筆任務一個 trace，一站一輪一個 span，帶任務編號與 commit。run-worker.sh 在工人結束之後叫共用的 .factory/trace.py 寫。backend 可以換成外部後端，預設 files 不用開帳號：寫在這台機器的 path，不進版本控制。外部後端的接法還沒定"
   },
 
   "diff": {

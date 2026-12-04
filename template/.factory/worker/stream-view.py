@@ -7,7 +7,7 @@
 
 畫面上：每一個工具呼叫一行，被擋的標出來，最後印結果。
 紀錄檔：每一行一個事件，JSON。**推理文字丟掉，動作留著**（CLAUDE.md「動作紀錄」）。
-轉成 OpenTelemetry 的 span 還沒接，見腳手架 docs/factory.md 9.2。
+紀錄檔的格式是跟 .factory/trace.py 的約定，見那支的說明。run-worker.sh 在工人結束之後叫它轉成 span。
 
 結束碼：工人的結果是錯誤就非零，讓派工看得到。
 
