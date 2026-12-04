@@ -73,6 +73,9 @@ LIMIT_RE = re.compile(r"hit your .{0,40}limit|usage limit|rate limit", re.I)
 # 貼回任務的工人輸出，最多幾行。
 TAIL_LINES = 40
 
+# 工人被擋下的動作，run-worker.sh 一個一行印成這個樣子（5.5.5.6）。
+BLOCKED_PREFIX = "fac-blocked: "
+
 
 def die(msg):
     raise SystemExit(msg)
@@ -283,19 +286,26 @@ def placeholders(factory: Path):
 
 
 def run_worker(argv, cwd):
-    """起工人，輸出照樣印出來，同時留最後幾行。派工要拿它判斷工人怎麼結束的。"""
+    """起工人，輸出照樣印出來，同時留最後幾行與被擋的動作。
+
+    派工要拿它判斷工人怎麼結束的。被擋的動作不靠工人自述（#15）。"""
     tail = collections.deque(maxlen=TAIL_LINES)
+    blocked = []
     try:
         proc = subprocess.Popen(argv, cwd=cwd, stdout=subprocess.PIPE,
                                 stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
                                 text=True, errors="replace")
     except OSError as e:
-        return 127, [f"起不了工人：{e}"]
+        return 127, [f"起不了工人：{e}"], []
     for line in proc.stdout:
         sys.stdout.write(line)
         sys.stdout.flush()
-        tail.append(line.rstrip("\n"))
-    return proc.wait(), list(tail)
+        line = line.rstrip("\n")
+        if line.startswith(BLOCKED_PREFIX):
+            blocked.append(line[len(BLOCKED_PREFIX):])
+        else:
+            tail.append(line)
+    return proc.wait(), list(tail), blocked
 
 
 def current_signature(factory: Path, number: int):
@@ -314,17 +324,24 @@ def current_signature(factory: Path, number: int):
     return signature(label or "（沒有）", spec)
 
 
-def report(factory: Path, number: int, skill: str, result: str, code: int, tail):
-    """工人失敗或停下來，派工替它貼一則留言。工人不需要權限，失敗也看得見（#6、#18）。
+def report(factory: Path, number: int, skill: str, result: str, code: int, tail, blocked):
+    """派工替工人貼一則留言。工人不需要權限，失敗也看得見（#6、#18）。
 
-    一個簽名只派一次，所以一個簽名最多貼一則。"""
+    失敗或停下來一定貼；往前了而有被擋的動作也貼 —— 工人的自述說沒有繞路，
+    這一則才是事實（#15）。一個簽名只派一次，所以一個簽名最多貼一則。"""
     head = {
         "failed": f"派工：`{skill}` 的工人失敗了（結束碼 {code}）。任務的狀態沒有往前。",
         "stopped": f"派工：`{skill}` 的工人結束了，但任務的狀態沒有變。它停下來了，要人看一眼。",
+        "advanced": f"派工：`{skill}` 的工人做完了，過程中被擋了 {len(blocked)} 次。",
     }[result]
-    text = "\n".join(tail)[-6000:]
-    body = (f"{head}\n\n下面是它最後的輸出。派工不會再派這一筆，"
-            f"直到它的標籤或規格變了。\n\n~~~~text\n{text}\n~~~~\n")
+    body = head + "\n"
+    if blocked:
+        rows = "\n".join(f"| `{b.replace('|', '¦').replace('`', 'ˋ')[:200]}` |" for b in blocked[:30])
+        body += (f"\n被擋下的動作（從動作紀錄來，不是工人自述）：\n\n| 動作 |\n|---|\n{rows}\n")
+    if result != "advanced":
+        text = "\n".join(tail)[-6000:]
+        body += (f"\n下面是它最後的輸出。派工不會再派這一筆，"
+                 f"直到它的標籤或規格變了。\n\n~~~~text\n{text}\n~~~~\n")
     tmp = factory / ".factory" / "tmp"
     tmp.mkdir(parents=True, exist_ok=True)
     path = tmp / f"dispatch-{number}.md"
@@ -607,7 +624,7 @@ def main(argv):
         state[key] = sig
         save_state(factory, state)
         try:
-            code, tail = run_worker(argv, cwd)
+            code, tail, blocked = run_worker(argv, cwd)
         finally:
             if tree and (conf.get("isolation") or {}).get("remove_after", True):
                 drop_worktree(factory, tree)
@@ -630,9 +647,12 @@ def main(argv):
                 result = "advanced"
             if result in ("failed", "stopped"):
                 print(f"       工人{'失敗了' if result == 'failed' else '停下來了'}。貼一則留言到 #{number}")
-                report(factory, number, skill, result, code, tail)
+                report(factory, number, skill, result, code, tail, blocked)
+            elif blocked:
+                print(f"       工人被擋了 {len(blocked)} 次。貼一則留言到 #{number}")
+                report(factory, number, skill, result, code, tail, blocked)
         outcomes[key] = {"signature": sig, "skill": skill, "result": result,
-                         "exit": code, "at": at}
+                         "exit": code, "blocked": len(blocked), "at": at}
         save_json(factory, OUTCOME_FILE, outcomes)
 
     if action != "run":

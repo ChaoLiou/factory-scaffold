@@ -1,0 +1,125 @@
+#!/usr/bin/env python3
+"""把 claude -p 的 stream-json 翻成人看得懂的一行一句，並把動作存成檔案。
+
+**這一份是這座工廠自己的，腳手架不碰它。** 範本只是起始值。
+
+用法：claude -p ... --output-format stream-json --verbose | stream-view.py <紀錄檔>
+
+畫面上：每一個工具呼叫一行，被擋的標出來，最後印結果。
+紀錄檔：每一行一個事件，JSON。**推理文字丟掉，動作留著**（CLAUDE.md「動作紀錄」）。
+轉成 OpenTelemetry 的 span 還沒接，見腳手架 docs/factory.md 9.2。
+
+結束碼：工人的結果是錯誤就非零，讓派工看得到。
+
+最後每一個被擋的動作印一行「fac-blocked: <動作>」。那是跟派工的約定
+（腳手架 docs/factory.md 5.5.5.6）：工人說沒有繞路不算數，派工看這幾行。
+"""
+
+import json
+import sys
+import time
+
+MAX = 160
+
+
+def short(v):
+    s = v if isinstance(v, str) else json.dumps(v, ensure_ascii=False)
+    s = " ".join(s.split())
+    return s if len(s) <= MAX else s[: MAX - 1] + "…"
+
+
+def describe(name, inp):
+    if name == "Bash":
+        return f"跑  {short(inp.get('command', ''))}"
+    if name in ("Read", "Write", "Edit"):
+        verb = {"Read": "讀", "Write": "寫", "Edit": "改"}[name]
+        return f"{verb}  {inp.get('file_path', '')}"
+    if name in ("Glob", "Grep"):
+        return f"找  {name} {short(inp.get('pattern', ''))}"
+    if name == "Skill":
+        return f"載入 skill  {inp.get('skill', '')}"
+    return f"{name}  {short(inp)}"
+
+
+def say(line):
+    print(f"{time.strftime('%H:%M:%S')}  {line}", flush=True)
+
+
+def main():
+    out = open(sys.argv[1], "a", encoding="utf-8") if len(sys.argv) > 1 else None
+    names = {}
+    calls = {}
+    blocked = []
+    failed = False
+
+    def keep(event):
+        if out:
+            out.write(json.dumps(event, ensure_ascii=False) + "\n")
+            out.flush()
+
+    for raw in sys.stdin:
+        raw = raw.strip()
+        if not raw:
+            continue
+        try:
+            ev = json.loads(raw)
+        except ValueError:
+            say(raw)
+            continue
+        kind = ev.get("type")
+
+        if kind == "system" and ev.get("subtype") == "init":
+            say(f"開始  模型 {ev.get('model', '?')}")
+            keep({"type": "init", "t": time.time(), "model": ev.get("model"),
+                  "session_id": ev.get("session_id"), "tools": ev.get("tools")})
+
+        elif kind == "assistant":
+            for block in (ev.get("message") or {}).get("content") or []:
+                if block.get("type") == "tool_use":
+                    names[block.get("id")] = block.get("name")
+                    calls[block.get("id")] = describe(block.get("name"), block.get("input") or {})
+                    say(describe(block.get("name"), block.get("input") or {}))
+                    keep({"type": "tool_use", "t": time.time(), "id": block.get("id"),
+                          "name": block.get("name"), "input": block.get("input")})
+                # 文字是推理。畫面上不印，紀錄也不留。
+
+        elif kind == "user":
+            for block in (ev.get("message") or {}).get("content") or []:
+                if block.get("type") != "tool_result":
+                    continue
+                content = block.get("content")
+                text = content if isinstance(content, str) else " ".join(
+                    c.get("text", "") for c in content or [] if isinstance(c, dict))
+                low = text.lower()
+                # 被允許清單擋下，或叫了一個這一版沒有的工具。兩種都是撞牆。
+                denied = ("permission" in low or "requires approval" in low
+                          or "no such tool" in low)
+                if denied:
+                    blocked.append(calls.get(block.get("tool_use_id"), "?"))
+                if block.get("is_error"):
+                    say(f"  {'被擋' if denied else '失敗'}：{short(text)}")
+                keep({"type": "tool_result", "t": time.time(), "id": block.get("tool_use_id"),
+                      "name": names.get(block.get("tool_use_id")),
+                      "is_error": bool(block.get("is_error")), "denied": denied})
+
+        elif kind == "result":
+            failed = bool(ev.get("is_error")) or ev.get("subtype") != "success"
+            usage = ev.get("usage") or {}
+            say(f"結束  {ev.get('subtype')}，{ev.get('num_turns')} 輪，"
+                f"{round((ev.get('duration_ms') or 0) / 1000)} 秒，"
+                f"輸入 {usage.get('input_tokens', 0)} + 快取 {usage.get('cache_read_input_tokens', 0)}，"
+                f"輸出 {usage.get('output_tokens', 0)} token")
+            keep({"type": "result", "t": time.time(), "subtype": ev.get("subtype"),
+                  "is_error": ev.get("is_error"), "num_turns": ev.get("num_turns"),
+                  "duration_ms": ev.get("duration_ms"), "usage": usage,
+                  "total_cost_usd": ev.get("total_cost_usd"), "result": ev.get("result")})
+            print("\n" + (ev.get("result") or ""), flush=True)
+
+    for b in blocked:
+        print(f"fac-blocked: {b}", flush=True)
+
+    sys.exit(1 if failed else 0)
+
+
+if __name__ == "__main__":
+    main()
