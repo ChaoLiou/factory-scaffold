@@ -36,7 +36,10 @@ specs/<feature>/
   requirements.md  要達成什麼
   design.md        怎麼做
   tasks.md         做哪些事
+  ui/              畫面方案。只有要先確認畫面的功能才有
 ```
+
+要先確認畫面的功能，畫面的來回在 requirements 那一道裡做，**廠主核准 requirements 就是畫面定版**。不另設一道核准。做法見 `fac-spec` 3.4。
 
 三道核准依序：requirements → design → tasks。**每一道都是關卡。**
 
