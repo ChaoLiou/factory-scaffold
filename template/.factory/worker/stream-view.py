@@ -46,7 +46,7 @@ def say(line):
 
 
 def main():
-    out = open(sys.argv[1], "a", encoding="utf-8") if len(sys.argv) > 1 else None
+    out = open(sys.argv[1], "a", encoding="utf-8") if len(sys.argv) > 1 and sys.argv[1] else None
     names = {}
     calls = {}
     blocked = []
