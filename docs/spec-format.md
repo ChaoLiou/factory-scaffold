@@ -36,7 +36,10 @@ specs/<feature>/
   requirements.md  要達成什麼
   design.md        怎麼做
   tasks.md         做哪些事
+  ui/              有畫面的功能才有。畫面方案，純 HTML
 ```
+
+**有畫面的功能，requirements 那一道就是定畫面。** 每一輪出方案放在 `ui/`，requirements 多一節「畫面」：方案、每個版面決定的依據、已定的事。廠主在任務上回覆，要改就退回 requirements；核准就是定版。關卡數不變。寫法見 `fac-spec` 3.4。
 
 三道核准依序：requirements → design → tasks。**每一道都是關卡。**
 

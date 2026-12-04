@@ -369,6 +369,8 @@ factory-console 跑完三個功能、約二十塊子任務之後，回頭修腳�
 | **合併不進派工** | 驗證關卡的點頭是合併。派工代按就是空關卡 |
 | 規格站繞過分支保護**照舊接受，但不再靜默**。`push-spec.sh` 印出繞過的規則，不是「要走 PR」與「要過 `factory-checks`」就 exit 1；`factory-checks` 在預設分支上對 `specs/` 補跑 | 接受的是那兩條，不是所有規則。ruleset 對路徑開不了例外，開 PR 加自動合併會讓分岔換個地方發生。見 `docs/security.md` 3.6.5 |
 | 動作紀錄的 span **由 `run-worker.sh` 在工人結束之後寫**，轉換是共用的 `.factory/trace.py`。**`.factory/traces/` 不進版本控制** | 不靠工人記得寫。轉換各寫一份格式就分岔。進版本控制就要每一輪推一次預設分支。見 `docs/factory.md` 2.5.1 |
+| **畫面在規格站的 requirements 那一道定。** 不是另一條路，也不是第四個關卡 | 廠主定的：「UI定版應該也是算在requirement上才對」。方案放 `specs/<feature>/ui/`、用 `push-spec.sh` 推、廠主在任務上回覆、核准就是定版、PR 只有實作那一次。見 `fac-spec` 3.4 |
+| 要廠主先看過畫面的功能**分辨站判複雜** | 畫面是產品決定，第 6 條不成立。只改字或樣式的 `fac-kind-copy` 不算 |
 | 實作站跑在 container 裡時，**派工裝依賴也在同一個映像裡跑**，只掛 worktree、不給權杖 | worktree 是工人寫的分支。在廠主機器上裝依賴，等於讓工人寫的套件設定繞過 container。見 `docs/factory.md` 5.5.5.4 |
 
 ---
