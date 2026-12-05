@@ -74,6 +74,8 @@ description: 驗證站。在一次性 container 裡從 PR 的 commit 起預覽�
 
 先確認 checkout 的就是 PR 的 head commit。**不要對舊版本錄影。** 那段錄影看起來完全正常，而它錄的不是這次的改動。
 
+對不上就停，照第 9 節那一列回報。不錄、不換標籤。通常是沒經過派工就直接起了這一站，所以沒有那個停在 PR commit 上的 worktree（腳手架 #69）。
+
 然後跑這一行：
 
 ```
@@ -130,17 +132,22 @@ description: 驗證站。在一次性 container 裡從 PR 的 commit 起預覽�
 
 操作腳本與設定檔寫在 `.factory/tmp/`，錄影與截圖輸出到 `.factory/evidence/pr-<編號>/`。
 
-設定檔 `.factory/tmp/playwright.config.cjs`，至少這兩格。Playwright 收集測試時跳過以點開頭的資料夾，不指定 `testDir` 就找不到 `.factory/tmp/` 裡的腳本：
+設定檔 `.factory/tmp/playwright.config.cjs`，只要這兩格。Playwright 收集測試時跳過以點開頭的資料夾，不指定 `testDir` 就找不到 `.factory/tmp/` 裡的腳本：
 
 ```
-module.exports = { testDir: __dirname, testMatch: '**/*.spec.cjs', outputDir: '<證據的目錄>' };
+module.exports = { testDir: __dirname, testMatch: '**/*.spec.cjs' };
 ```
 
-跑：
+**輸出目錄不寫在設定檔裡，每一次跑用 `--output` 給。** 設定檔裡的相對路徑以設定檔所在的 `.factory/tmp/` 為基準，錄影會落到 `.factory/tmp/.factory/evidence/`，證據留言指向空目錄（腳手架 #71）。`--output` 以 worktree 的根目錄為基準。
+
+3.5 與 3.6 各跑一次，各一個目錄：
 
 ```
-playwright test -c .factory/tmp/playwright.config.cjs
+playwright test -c .factory/tmp/playwright.config.cjs --output .factory/evidence/pr-<編號>/run1
+playwright test -c .factory/tmp/playwright.config.cjs --output .factory/evidence/pr-<編號>/run2
 ```
+
+兩次之間不用改設定檔，也不要用環境變數切 —— 指令前面帶變數會被擋。跑完確認錄影真的在那兩個目錄裡，再寫留言。
 
 | | |
 |---|---|
@@ -267,6 +274,7 @@ gh issue edit <任務編號> --remove-label <原來那一個> --add-label fac-ev
 
 | 跑不出來的地方 | 哪一項沒接好 | 回報給 |
 |---|---|---|
+| checkout 的 commit 不是 PR 的 head | 不是合約。派工沒有開驗證站的 worktree | PR 留言一句：「checkout 的是 <commit>，PR head 是 <commit>。派工沒有開驗證站的 worktree，這一輪不錄。」不換標籤 |
 | `preview.up_command` 起不來 | 要求一 | PR 留言 + 建廠產線第 3 站 |
 | 起來了但 `preview.address` 不回應 | 要求一 | 同上 |
 | 起預覽要一個外部帳號或人手設定 | 要求一 | 同上 |

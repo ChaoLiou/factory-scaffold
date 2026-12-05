@@ -76,6 +76,17 @@ mkdir -p "$main_root/.factory/runs"
 run_log="$main_root/.factory/runs/$(date +%Y%m%d-%H%M%S)-${skill}-${task}.jsonl"
 commit_start=$(git -C "$root" rev-parse HEAD 2>/dev/null || true)
 
+# 驗證站只准在派工開的那個 worktree 裡起：它停在 PR 分支的 head。直接起的話工人站在預設分支上，
+# 照 fac-verify 3.1 什麼都不錄，白跑一輪（腳手架 #69）。這裡先擋，不花一輪工人。
+if [[ $skill == fac-verify ]]; then
+  pr_head=$(git -C "$root" rev-parse --verify --quiet "origin/task/$task" || true)
+  if [[ $root == "$main_root" || -z $pr_head || $commit_start != "$pr_head" ]]; then
+    echo "fac-verify 要在派工開的 worktree 裡跑，停在 origin/task/$task 的 head。現在在 $root 的 ${commit_start:0:7}。" >&2
+    echo "用 .factory/dispatch.py run 派它，不要直接叫 run-worker.sh。" >&2
+    exit 1
+  fi
+fi
+
 # 用主 repo 的 trace.py，不用 worktree 裡那一份：worktree 是工人寫的分支，
 # 它改過的程式不該在工人結束之後、在廠主的機器上、在 container 外面跑。
 # 寫不成只印警告。動作紀錄寫不成不該讓一輪工作變成失敗。
