@@ -506,6 +506,10 @@ def drop_worktree(factory: Path, tree: Path):
     工人停下來沒 commit，成果就在那裡。刪掉等於丟掉。下一輪派工會接著用它。"""
     if dirty(tree):
         print(f"       {tree} 有沒 commit 的改動，留著。下一輪接著用")
+        # 沒追蹤的檔案點名出來。工人的暫時檔留在這裡，下一輪 git add -A 會帶進 commit（腳手架 #80）。
+        untracked = git(["ls-files", "--others", "--exclude-standard"], tree, check=False).stdout.split()
+        for f in untracked[:20]:
+            print(f"       沒追蹤：{f}")
         return
     git(["worktree", "remove", str(tree)], factory, check=False)
 
