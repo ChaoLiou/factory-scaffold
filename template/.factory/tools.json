@@ -130,6 +130,34 @@
       ],
       "why": "同上"
     },
+    "fac-improve-spec": {
+      "allow": [
+        "Read",
+        "Grep",
+        "Glob",
+        "Write",
+        "Edit",
+        "Bash(git:*)",
+        "Bash(gh pr:*)",
+        "Bash(gh issue view:*)",
+        "Bash(.factory/gh-events.py:*)"
+      ],
+      "why": "同上。另外要讀任務上廠主寫的退回理由（gh issue view），與規格三道的狀態（gh-events.py）。spec.json 的退回歷史用 git log 讀（腳手架 #72）"
+    },
+    "fac-improve-implement": {
+      "allow": [
+        "Read",
+        "Grep",
+        "Glob",
+        "Write",
+        "Edit",
+        "Bash(git:*)",
+        "Bash(gh pr:*)",
+        "Bash(gh issue view:*)",
+        "Bash(.factory/gh-events.py:*)"
+      ],
+      "why": "同上。另外要讀任務的驗收條件與退回理由（gh issue view），與 fac-evidence 之後退回實作的標籤事件（gh-events.py）。廠主在 PR 上的 commit 用 gh pr 與 git log 讀（腳手架 #72）"
+    },
     "fac-improve-verify": {
       "allow": [
         "Read",

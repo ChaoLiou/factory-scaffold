@@ -718,7 +718,7 @@ L1 與 L2 要重新看這一節。**它依賴「審查關卡的人看得懂 diff
 | `fac-review-clean` 或 `fac-review-flagged` | `fac-verify` | — |
 | 廠主合併了 PR | `fac-ship` | **唯一有部署權限的那一個** |
 | 排程。每輪 | `fac-monitor` | — |
-| 排程。每週 | `fac-improve-triage`、`fac-improve-review`、`fac-improve-verify` | — |
+| 排程。每週 | `fac-improve-triage`、`fac-improve-spec`、`fac-improve-implement`、`fac-improve-review`、`fac-improve-verify` | — |
 
 ### 5.5.1 四個狀態不派工
 
