@@ -1,13 +1,18 @@
 # 規格的 git 那一半。push-spec.sh 與 approve-spec.sh 都 source 它，自己不跑。
+# 監控站的 push-log.sh 也用它推帳本（腳手架 #59）：推預設分支的檢查只寫一份。
 # **整檔共用，腳手架維護。雜湊守它。**
 #
 # 為什麼抽出來：兩支都要把 specs/<feature>/ 推到預設分支，而推的那幾道檢查
 # （在預設分支上、本機沒有別的 commit、只碰這個目錄、繞過的規則印出來）
 # 一份寫錯就是一個繞過的洞。寫兩份遲早分岔。
 #
-# 兩個函式：
-#   spec_git_init <feature>          驗名字、cd 到工廠根目錄、確認分支、fetch。設 root、dir、branch
+# 三個函式：
+#   spec_git_prepare                 cd 到工廠根目錄、確認分支、fetch。設 root、branch
+#   spec_git_init <feature>          驗名字、spec_git_prepare、設 dir
 #   spec_git_commit_push <訊息> [道]  commit dir、跟上 origin、檢查、push
+#
+# dir 可以是一個目錄，也可以是一個檔案（push-log.sh 的 docs/factory-log.md）。
+# SPEC_GIT_APPROVALS=0 跳過核准的比對 —— 只有 push-log.sh 這樣設，因為它推的不是 spec.json。
 #
 # 第二個參數是這一次准改的那一道核准（腳手架 #52）。
 # 不給就是「任何一道的 approved 都不准變」—— push-spec.sh 走這條。
@@ -17,16 +22,21 @@
 spec_git_fail() { echo "${SPEC_GIT_NAME:-spec-git}：$*" >&2; exit 1; }
 
 spec_git_init() {
-  local feature=$1 here current ahead
+  local feature=$1
   # 目錄名，不是路徑。不准斜線，不准以點開頭 —— 擋掉 ..、/、隱藏目錄。
   [[ $feature =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || spec_git_fail "「$feature」不是一個 feature 名。只准英數、點、底線、連字號，開頭要是英數"
 
-  here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
-  root=$(cd -- "$here/.." && pwd)
-  cd -- "$root"
+  spec_git_prepare
 
   dir="specs/$feature"
   [[ -f $dir/spec.json ]] || spec_git_fail "找不到 $dir/spec.json"
+}
+
+spec_git_prepare() {
+  local here current ahead
+  here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+  root=$(cd -- "$here/.." && pwd)
+  cd -- "$root"
 
   # 預設分支。origin/HEAD 沒設就問 GitHub。
   branch=$(git symbolic-ref --quiet --short refs/remotes/origin/HEAD 2>/dev/null | sed 's#^origin/##' || true)
@@ -39,7 +49,7 @@ spec_git_init() {
   git fetch --quiet origin "$branch"
 
   ahead=$(git rev-list --count "origin/$branch..HEAD")
-  [[ $ahead -eq 0 ]] || spec_git_fail "本機 $branch 有 $ahead 個還沒推的 commit。那不是規格的東西，不替廠主推。停下來"
+  [[ $ahead -eq 0 ]] || spec_git_fail "本機 $branch 有 $ahead 個還沒推的 commit。那不是這一支該推的東西，不替廠主推。停下來"
 }
 
 # 比兩版 spec.json 的 approved。$1、$2 是 git 的 <rev>:<path>，前一版不存在就當全部 false。
@@ -89,20 +99,23 @@ spec_git_commit_push() {
 
   # 要推的只有剛剛那一個 commit，而且只碰這個目錄。init 已經擋掉本機別的 commit，
   # 這裡再看一次實際的檔案清單：推的是檔案，不是 commit 數。
-  outside=$(git diff --name-only "origin/$branch..HEAD" | grep -v -- "^$dir/" || true)
+  # dir 是檔案時只准它自己，是目錄時只准它底下。
+  outside=$(git diff --name-only "origin/$branch..HEAD" | awk -v d="$dir" '$0 != d && index($0, d "/") != 1' || true)
   [[ -z $outside ]] || {
     git reset --quiet --soft "origin/$branch"
-    spec_git_fail "要推的改動碰到 $dir/ 以外的檔案，沒推：$(echo $outside)"
+    spec_git_fail "要推的改動碰到 $dir 以外的檔案，沒推：$(echo $outside)"
   }
 
   # 核准只有廠主能設。這裡是架構層的那一道：rebase 之後、push 之前，看實際要推的那一版。
-  bad=$(spec_git_check_approvals "origin/$branch:$dir/spec.json" "HEAD:$dir/spec.json" "$allowed") || {
-    git reset --quiet --soft "origin/$branch"
-    if [[ -z $allowed ]]; then
-      spec_git_fail "要推的那一版改了核准（$bad）。approved 只有廠主能設，沒推。改回去再跑；廠主要核准用控制台、GitHub，或 .factory/approve-spec.sh"
-    fi
-    spec_git_fail "核准以外的地方不對（$bad），沒推。停下來"
-  }
+  if [[ ${SPEC_GIT_APPROVALS:-1} != 0 ]]; then
+    bad=$(spec_git_check_approvals "origin/$branch:$dir/spec.json" "HEAD:$dir/spec.json" "$allowed") || {
+      git reset --quiet --soft "origin/$branch"
+      if [[ -z $allowed ]]; then
+        spec_git_fail "要推的那一版改了核准（$bad）。approved 只有廠主能設，沒推。改回去再跑；廠主要核准用控制台、GitHub，或 .factory/approve-spec.sh"
+      fi
+      spec_git_fail "核准以外的地方不對（$bad），沒推。停下來"
+    }
+  fi
 
   out=$(git push --porcelain origin "HEAD:$branch" 2>&1) || {
     echo "$out" >&2

@@ -101,9 +101,10 @@
         "Edit(docs/factory-log.md)",
         "Edit(.factory/tmp/**)",
         "Bash(gh issue create:*)",
-        "Bash(.factory/gh-events.py:*)"
+        "Bash(.factory/gh-events.py:*)",
+        "Bash(.factory/push-log.sh:*)"
       ],
-      "why": "它寫帳本、開新任務。讀 GitHub 只透過 .factory/gh-events.py：它只印編號、狀態、時間、標籤事件與規格的三道狀態，不印標題、內文、留言 —— 「只取結構化欄位」因此是架構層。不給 gh issue list／view 與 gh api：前者帶得出全文，後者的規則只比對開頭，給了讀就給了 -X DELETE（腳手架 #55）。Edit 收到帳本與 .factory/tmp/，它改不了那支腳本。監控來源的指令由 factory.json 宣告，所以那幾條要另外加進 run-worker.sh"
+      "why": "它寫帳本、開新任務。讀 GitHub 只透過 .factory/gh-events.py：它只印編號、狀態、時間、標籤事件與規格的三道狀態，不印標題、內文、留言 —— 「只取結構化欄位」因此是架構層。不給 gh issue list／view 與 gh api：前者帶得出全文，後者的規則只比對開頭，給了讀就給了 -X DELETE（腳手架 #55）。Edit 收到帳本與 .factory/tmp/，它改不了那支腳本。帳本寫完用 .factory/push-log.sh 推：它只 commit docs/factory-log.md，推預設分支。不給裸的 git，理由跟規格站一樣（腳手架 #59）。監控來源的指令由 factory.json 宣告，所以那幾條要另外加進 run-worker.sh"
     },
     "fac-improve-triage": {
       "allow": [
@@ -156,6 +157,10 @@
   "spec_push": {
     "script": ".factory/push-spec.sh",
     "why": "規格站寫完一道就推到預設分支，繞過「要走 PR」的分支保護 —— 工人用廠主的權杖，而 enforce_admins 是 false。2026-12-02 廠主同意，三條理由：規格的關卡是 spec.json 的 approved，不是 PR 合併；控制台的核准與退回本來就直接 commit 到預設分支；推得上去的只有 specs/<feature>/，因為規格站拿不到裸的 git。改成開 PR 的話，核准要兩個動作，而 PR 合併之前控制台與派工又讀到不同的 spec.json，分岔換個地方發生。繞過不是靜默的：push-spec.sh 印出繞過的規則，不是那兩條就 exit 1；factory-checks 在預設分支上對 specs/ 補跑（腳手架 #41）"
+  },
+  "log_push": {
+    "script": ".factory/push-log.sh",
+    "why": "監控站寫完帳本就推到預設分支，繞過「要走 PR」，理由跟 spec_push 一樣：推得上去的只有 docs/factory-log.md；開 PR 等於每一輪都要人合併一次帳本，那是空關卡。繞過的規則照樣印出來，不在接受過的兩條裡就 exit 1。推的那一段跟 push-spec.sh 共用 spec-git.sh。factory-checks 在預設分支上對它補跑（腳手架 #59）"
   },
   "never": {
     "allow": [],
