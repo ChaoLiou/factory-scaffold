@@ -13,7 +13,7 @@ run-worker.sh 裡，格式就會分岔 —— 每座各寫一份，2.5 的「定
     {"type": "tool_use",    "t": <秒>, "id": ..., "name": ..., "input": {...}}
     {"type": "tool_result", "t": <秒>, "id": ..., "is_error": bool, "denied": bool}
     {"type": "result",      "t": <秒>, "subtype": ..., "num_turns": ..., "duration_ms": ...,
-                            "usage": {...}, "total_cost_usd": ...}
+                            "usage": {...}, "total_cost_usd": ..., "result": <工人最後的文字>}
 
 範本的 .factory/worker/stream-view.py 寫的就是這個格式。看不懂的行略過，不停。
 
@@ -41,12 +41,17 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import secrets
 import sys
 import time
 from pathlib import Path
 
 MAX = 500
+
+# 工人撞到用量上限的樣子。**跟 dispatch.py 的 LIMIT_RE 是同一條，改一邊要改另一邊。**
+# 派工把它記成 limit 並重派；這裡記成 error 的話，監控站只讀 span，會把它算成失敗（腳手架 #60）。
+LIMIT_RE = re.compile(r"hit your .{0,40}limit|usage limit|rate limit", re.I)
 
 
 def short(v):
@@ -147,6 +152,8 @@ def build(events, a, repo, now):
     # 結果：成功、失敗、還是停下來。停下來的判斷不在這裡 —— 那是派工看簽名的事。
     if result is None:
         outcome = "no-result"
+    elif LIMIT_RE.search(str(result.get("result") or "")):
+        outcome = "limit"
     elif result.get("is_error") or result.get("subtype") != "success":
         outcome = "error"
     else:
