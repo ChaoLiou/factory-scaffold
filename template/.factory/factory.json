@@ -55,7 +55,7 @@
       "failed_runs": 2,
       "ratio_to_median": 2,
       "min_runs": 3,
-      "note": "監控站 3.3 挑離群的門檻，讀 .factory/traces/ 的 span。failed_runs：同一站對同一筆任務失敗幾輪算多。ratio_to_median：token 或成本達同一站其他輪中位數幾倍算高。min_runs：同一站少於幾輪不比。預設值是 factory-console #62 廠主定的，控制台標示離群用同一組"
+      "note": "監控站 3.3 挑離群的門檻，讀 .factory/traces/ 的 span。failed_runs：同一站對同一筆任務失敗幾輪算多。ratio_to_median：token 或跑的時間（end − start）達同一站其他輪中位數幾倍算高。成本不單獨比，它是 token 乘單價（腳手架 #79）。min_runs：同一站少於幾輪不比。預設值是 factory-console #62 廠主定的，控制台標示離群用同一組"
     }
   },
 
