@@ -79,6 +79,7 @@ WAIT_FOR_BLOCKERS = {"fac-implement"}
 NEEDS_DECLARATIONS = {"fac-implement", "fac-verify"}
 
 # 工人撞到用量上限的樣子。它發生在任何副作用之前，所以重派是安全的（#6）。
+# trace.py 的 LIMIT_RE 是同一條，改一邊要改另一邊（#60）。
 LIMIT_RE = re.compile(r"hit your .{0,40}limit|usage limit|rate limit", re.I)
 
 # 可以並行的站。實作站各在自己的 worktree，審查站只讀。數量看 factory.json 的 dispatch.parallel。

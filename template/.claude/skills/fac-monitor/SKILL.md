@@ -130,7 +130,7 @@ description: 監控站。盯產品有沒有壞、有沒有被用、工人有沒�
 | span 的欄位 | 意思 |
 |---|---|
 | `fac.task`、`fac.skill` | 哪一筆、哪一站 |
-| `fac.result`、`fac.exit_code` | 這一輪成功沒有 |
+| `fac.result`、`fac.exit_code` | 這一輪成功沒有。`fac.result` 是 `success`、`error`、`limit`、`no-result` 其中一個 |
 | `fac.num_turns` | 輪數 |
 | `llm.token_count.total` | token |
 | `llm.cost.total` | 成本 |
@@ -142,7 +142,7 @@ span 只有工人的動作，沒有終端使用者寫的字。第 1 節照樣適
 
 | 看什麼 | 變成任務的條件 |
 |---|---|
-| 失敗 | 同一站對同一筆任務失敗 `failed_runs` 輪以上 |
+| 失敗 | 同一站對同一筆任務失敗 `failed_runs` 輪以上。`fac.result` 是 `limit` 的不算：那是撞到用量上限，派工已經重派，是外部的事 |
 | token、成本 | 某一輪達到同一站其他輪中位數的 `ratio_to_median` 倍。同一站少於 `min_runs` 輪不比 |
 | 重試次數 | 同一站反覆重試，而最後還是停下來回報 |
 | 輪數 | 一筆任務的輪數明顯高於同類型的其他筆 |
