@@ -54,7 +54,8 @@
 ```
 fac-intake      fac-triage      fac-spec        fac-implement
 fac-review      fac-verify      fac-ship        fac-monitor
-fac-improve-triage   fac-improve-review   fac-improve-verify
+fac-improve-triage   fac-improve-spec     fac-improve-implement
+fac-improve-review   fac-improve-verify
 ```
 
 它們跟產品無關。每座工廠都一樣。
