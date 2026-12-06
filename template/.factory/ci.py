@@ -4,6 +4,9 @@
 要擋什麼是共用的：這一份與 .github/workflows/factory-checks.yml。
 怎麼擋由工廠宣告：.factory/checks.json。所以換技術棧不用改這一份。
 
+跑之前先查 contract.json 的 allowance 形狀：每一條三個欄位，kind 對得上產品型態。
+形狀不對的容許清單驗證站不認，逐像素比對會紅，看起來像初始資料沒重置乾淨（腳手架 #83）。
+
 它跑 checks.json 的三樣，依序：
     1. commands.install、commands.test、commands.build
     2. ci 的每一條
@@ -31,6 +34,11 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 CHECKS = ROOT / ".factory" / "checks.json"
 FACTORY = ROOT / ".factory" / "factory.json"
+CONTRACT = ROOT / ".factory" / "contract.json"
+MANIFEST = ROOT / ".factory" / "manifest.json"
+# 有畫面的三種跳過畫面上的區域，沒有畫面的兩種跳過回應裡的欄位。腳手架 docs/product-contract.md 7.4。
+ALLOWANCE_KIND = {"web": "selector", "pwa": "selector", "native": "selector",
+                  "service": "field", "cron": "field"}
 WORKER_DIR = ROOT / ".factory" / "worker"
 
 
@@ -105,9 +113,44 @@ def steps():
     return out, gaps
 
 
+def allowance_gaps():
+    """contract.json 的 allowance 每一條要有 kind、value、why，kind 對得上產品型態。"""
+    if not CONTRACT.exists():
+        return []
+    items = json.loads(CONTRACT.read_text(encoding="utf-8")).get("allowance", [])
+    if not isinstance(items, list):
+        return ["allowance 要是一個清單"]
+    form = None
+    if MANIFEST.exists():
+        form = json.loads(MANIFEST.read_text(encoding="utf-8")).get("product_form")
+    want = ALLOWANCE_KIND.get(form)
+    gaps = []
+    for i, item in enumerate(items):
+        name = f"allowance[{i}]"
+        if not isinstance(item, dict):
+            gaps.append(f"{name} 要是一個物件")
+            continue
+        extra = set(item) - {"kind", "value", "why"}
+        if extra:
+            gaps.append(f"{name} 多了 {'、'.join(sorted(extra))}。只有 kind、value、why")
+        for key in ("kind", "value", "why"):
+            v = item.get(key)
+            if not isinstance(v, str) or not v.strip():
+                gaps.append(f"{name}.{key} 是空的")
+            elif "{{" in v:
+                gaps.append(f"{name}.{key} 還是佔位字串")
+        kind = item.get("kind")
+        if isinstance(kind, str) and "{{" not in kind and want and kind != want:
+            gaps.append(f"{name}.kind 是 {kind}，產品型態 {form} 要用 {want}")
+    return gaps
+
+
 def run(argv):
     in_image = "--image" in argv
     image = container_conf()[0] if in_image else None
+    shape = allowance_gaps()
+    if shape:
+        die("contract.json 的容許清單形狀不對：" + "；".join(shape))
     plan, gaps = steps()
     if gaps:
         die("宣告沒填完，不准綠：" + "、".join(gaps))

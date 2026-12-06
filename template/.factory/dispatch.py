@@ -16,6 +16,10 @@ FAC_WORKER_CMD 有給的話蓋過它，沒給不用給。
     dispatch.py table                  印出派工表。不需要 GitHub
     dispatch.py plan   [<工廠目錄>]    問 GitHub，印出會派什麼
     dispatch.py run    [<工廠目錄>]    真的派
+
+    plan 與 run 都可以加 --only <任務編號>：只看那一筆。
+    廠主在對話裡點名「跑某一站」時用它，不要手動照抄派工的步驟（腳手架 #86）。
+    那一筆該派哪一站、等不等核准、派過了沒，照舊由派工判，不是由點名的人判。
 """
 
 import collections
@@ -646,7 +650,15 @@ def main(argv):
         print_table()
         return 0
 
-    factory = Path(argv[2] if len(argv) > 2 else ".").resolve()
+    rest = argv[2:]
+    only = None
+    if "--only" in rest:
+        i = rest.index("--only")
+        if i + 1 >= len(rest) or not rest[i + 1].lstrip("#").isdigit():
+            die("--only 後面要一個任務編號")
+        only = int(rest[i + 1].lstrip("#"))
+        del rest[i:i + 2]
+    factory = Path(rest[0] if rest else ".").resolve()
     if not (factory / ".factory" / "manifest.json").is_file():
         die(f"{factory} 不是一座工廠。找不到 .factory/manifest.json")
 
@@ -661,8 +673,14 @@ def main(argv):
     sync(factory, pull=(action == "run"))
     jobs = plan(factory)
 
-    for line in due(factory, conf):
-        print(f"排程   {line}")
+    if only is None:
+        for line in due(factory, conf):
+            print(f"排程   {line}")
+    else:
+        jobs = [j for j in jobs if j[0] == only]
+        if not jobs:
+            print(f"#{only} 不在派工的清單上：任務關了，或者它沒有派工認得的狀態標籤。")
+            return 1
 
     if not jobs:
         print("沒有開著的任務。")
