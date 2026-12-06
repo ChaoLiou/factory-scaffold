@@ -74,6 +74,16 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 上線之後關掉任務。沒有 `fac-shipped` —— 關掉任務本身就是那個狀態。
 
+### 廠主點名一站
+
+廠主在對話裡說「跑某一站」時，跑：
+
+```
+python3 .factory/dispatch.py run --only <任務編號>
+```
+
+**不要手動照抄派工的步驟**，也不要直接叫 `.factory/run-worker.sh`。worktree、裝依賴、搬證據都是派工做的，照抄會漏。派工判這一筆不該派，就照它印的理由回廠主。
+
 ### 廠主在對話裡說核准
 
 廠主不在控制台前面，在對話裡說「這一道核准」時，**你替他跑**：
