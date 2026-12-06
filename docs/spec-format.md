@@ -70,7 +70,13 @@ specs/<feature>/
 
 廠主設 `approved` 有三條路：控制台、GitHub 上直接改，或在對話裡說、由他的 session 跑 `.factory/approve-spec.sh` 代設核准。`push-spec.sh` 不推改了 `approved` 的版本，所以規格站設不了。
 
-**還沒寫出來的那一道不能核准。** 核准的時候要有東西可以看。廠主說「後面的都先核准」，規格站照樣一道寫完就停。
+廠主說「後面的都先核准」，走**預先核准**：他的 session 先說嚴重性，廠主確認了才跑 `.factory/approve-spec.sh <feature> all`。`spec.json` 多一個欄位：
+
+```json
+"preapproved": { "quote": "<廠主確認的原話>", "source": "<在哪裡說的>", "at": "<時間>" }
+```
+
+有它，規格站寫完一道就連 `approved` 一起推，三道一路寫完。沒有它，規格站照舊一道寫完就停。`preapproved` 規格站寫不了也刪不了，撤回由廠主刪掉它。
 
 ---
 
