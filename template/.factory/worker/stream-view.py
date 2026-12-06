@@ -59,11 +59,15 @@ def main():
 
     # 一次模型呼叫一行 turn。同一個 message.id 的事件只留最後一個 usage，
     # 換 id、出現 user 或 result、串流結束時才寫出。
+    # 並行的工具呼叫會被 user 事件切開（工具 A、結果 A、工具 B），同一個 id 回來時不再寫（#139）。
     pending = {"id": None, "usage": None}
+    written = set()
 
     def flush_turn():
         if pending["usage"]:
             keep({"type": "turn", "t": time.time(), "usage": pending["usage"]})
+            if pending["id"] is not None:
+                written.add(pending["id"])
         pending["id"] = None
         pending["usage"] = None
 
@@ -108,7 +112,7 @@ def main():
             mid = msg.get("id")
             if mid is None or mid != pending["id"]:
                 flush_turn()
-            nums = numbers(msg.get("usage"))
+            nums = numbers(msg.get("usage")) if mid is None or mid not in written else {}
             if nums:
                 pending["usage"] = nums
                 # 沒有 id 就去不了重：每個事件各記一行
