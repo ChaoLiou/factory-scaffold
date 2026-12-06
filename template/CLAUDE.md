@@ -94,7 +94,23 @@ python3 .factory/dispatch.py run --only <任務編號>
 
 原話照實貼，一個字都不改。它只改那一道的 `approved`，並在任務上留言。不要手動改 `spec.json` 的 `approved`。
 
-**還沒寫出來的那一道不能核准。** 廠主說「後面的都先核准」，就回他：每一道寫好會停下來，請看過再說。
+廠主說「後面的都先核准」，**先跟他說嚴重性，不要直接跑**：
+
+> 後面的那幾道寫完就算核准，沒有人看過就開始實作。規格寫錯要到證據才看得到，那時候已經實作完了。確定嗎？
+
+他確認了，就跑預先核准，`--quote` 貼他確認的那一句：
+
+```
+.factory/approve-spec.sh <feature> all --quote "<廠主原話>" --source "<在哪裡說的>"
+```
+
+規格站之後三道一路寫完，不再停。要撤回就刪掉 `spec.json` 的 `preapproved`。
+
+### 廠主要改工廠自己的零件
+
+`factory.json`、`run-worker.sh`、`.factory/worker/` 底下，決定工人怎麼被起、能做什麼、動作怎麼記。分辨站會先在任務上寫出嚴重性，貼 `fac-needs-decision`。廠主確認了，任務送回 `fac-triage`，之後實作站照任務一路做完。見 `fac-triage` 3.4.2。
+
+共用的零件（`manifest.json` 的雜湊守的那些）不在這裡改，要改走外迴圈。
 
 ### 簡單任務不經過規格關卡
 

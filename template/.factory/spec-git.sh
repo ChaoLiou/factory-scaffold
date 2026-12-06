@@ -16,7 +16,8 @@
 #
 # 第二個參數是這一次准改的那一道核准（腳手架 #52）。
 # 不給就是「任何一道的 approved 都不准變」—— push-spec.sh 走這條。
-# 給了就是「只有那一道准從 false 變成 true」—— approve-spec.sh 走這條。
+# 廠主預先核准過（origin 上有 preapproved）的話，寫出來的那一道准一起變成 true。
+# 給了就是「只有那一道准從 false 變成 true」—— approve-spec.sh 走這條。給 all 是預先核准。
 # 比的是 origin 上的那一版與要推的那一版，不是工作目錄：推上去的才算數。
 
 spec_git_fail() { echo "${SPEC_GIT_NAME:-spec-git}：$*" >&2; exit 1; }
@@ -54,6 +55,11 @@ spec_git_prepare() {
 
 # 比兩版 spec.json 的 approved。$1、$2 是 git 的 <rev>:<path>，前一版不存在就當全部 false。
 # $3 是准變的那一道，空的就是一道都不准。印出不合的地方，exit 非零。
+#
+# 預先核准（腳手架 2026-12-06）：
+#   $3 是 all —— approve-spec.sh 寫 preapproved。准它從沒有變成有，並准已經寫出來的那幾道變成 true。
+#   $3 是空的而 origin 那一版已經有 preapproved —— push-spec.sh 准把寫出來的那一道一起設成 true。
+#   preapproved 本身只有 all 改得動。它是廠主的確認，規格站不准寫也不准刪。
 spec_git_check_approvals() {
   local before after
   before=$(git show "$1" 2>/dev/null || echo '{}')
@@ -61,19 +67,33 @@ spec_git_check_approvals() {
   python3 - "$3" 3<<<"$before" 4<<<"$after" <<'PY'
 import json, os, sys
 allowed = sys.argv[1]
-def approved(fd):
-    d = json.load(os.fdopen(fd, encoding="utf-8"))
-    return {k: bool((v or {}).get("approved")) for k, v in (d.get("approvals") or {}).items()}
-before, after = approved(3), approved(4)
+def load(fd):
+    return json.load(os.fdopen(fd, encoding="utf-8"))
+B, A = load(3), load(4)
+def approvals(d):
+    return {k: (v or {}) for k, v in (d.get("approvals") or {}).items()}
+before, after = approvals(B), approvals(A)
+pre_b, pre_a = B.get("preapproved"), A.get("preapproved")
 bad = []
+if allowed == "all":
+    if pre_b or not pre_a:
+        bad.append("preapproved 要從沒有變成有")
+elif pre_a != pre_b:
+    bad.append("preapproved 變了。它只有廠主能設")
 for stage in sorted(set(before) | set(after)):
-    b, a = before.get(stage, False), after.get(stage, False)
+    b = bool(before.get(stage, {}).get("approved"))
+    a = bool(after.get(stage, {}).get("approved"))
+    gen = bool(after.get(stage, {}).get("generated"))
     if stage == allowed:
         if not a:
             bad.append(f"{stage} 要推的那一版沒有核准")
-    elif a != b:
+    elif a == b:
+        continue
+    elif not b and a and gen and (allowed == "all" or (not allowed and pre_b)):
+        continue
+    else:
         bad.append(f"{stage}：{b} → {a}")
-if allowed and allowed not in after:
+if allowed and allowed != "all" and allowed not in after:
     bad.append(f"spec.json 沒有 {allowed} 這一道")
 if bad:
     print("；".join(bad))

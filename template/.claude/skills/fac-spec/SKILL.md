@@ -34,7 +34,17 @@ description: 規格站。把一筆複雜任務寫成功能層級規格：require
 
 **`approved` 只有廠主能設。** 你只設 `generated`。`push-spec.sh` 不推改了 `approved` 的版本。
 
-廠主說「後面的都先核准」也一樣：**還沒寫出來的那一道不能核准**，核准的時候要有東西可以看。照樣寫完一道就停，在任務上回「這一道寫好了，請看過再核准」。廠主不在控制台時，他的 session 用 `.factory/approve-spec.sh` 代設，你不用。
+唯一的例外是**預先核准**：`spec.json` 有 `preapproved`，就表示廠主看過嚴重性之後確認了「後面的都先核准」。那時你寫完一道，`generated` 與 `approved` 一起設成 `true` 再推，**接著寫下一道，三道一路寫完**。`push-spec.sh` 只在 GitHub 上那一版有 `preapproved` 時准你這樣推。`preapproved` 你不寫也不刪。
+
+廠主在任務上說「後面的都先核准」，而 `spec.json` 還沒有 `preapproved` 時，照舊寫完這一道就停，在任務上回嚴重性，請他確認：
+
+```
+預先核准的意思是：後面的 design 與 tasks 寫完就算核准，沒有人看過就開始實作。
+規格寫錯要到證據才看得到，那時候已經實作完了。
+確定的話，請在 Claude Code 的對話裡說一聲，由你的 session 跑 `.factory/approve-spec.sh <feature> all`。
+```
+
+確認與代設都是廠主那一側的事，你不用 `approve-spec.sh`。
 
 改不變量是產品決定。要改就另開一筆任務。
 
@@ -382,6 +392,8 @@ specs/<feature>/
 | design | 同上 | 同上 |
 | tasks | 同上 | 同上 |
 
+有 `preapproved` 時，「停下來」那一欄換成：`approved` 一起設 `true`，推完接著寫下一道。三道寫完照下面開子任務。
+
 三道都 `approved` 之後：`phase` 改成 `implementing` 並跑 `push-spec.sh`，然後**一次開出全部子任務**。
 
 一筆子任務一條指令，關係直接掛在 GitHub 上：
@@ -426,8 +438,8 @@ gh issue create --title "<標題>" --body-file .factory/tmp/<feature>-<塊>.md -
 
 ## 7. 硬規則
 
-1. **一次只推進一道。**
-2. **`approved` 只有廠主能設。** 你設了就是繞過關卡。
+1. **一次只推進一道。** 預先核准時一道一道推，但不用停。
+2. **`approved` 只有廠主能設。** 你設了就是繞過關卡。唯一的例外是 `preapproved` 在的時候，見第 1 節。
 3. **驗收條件只用那三種句型。**
 4. **「不包含」那一節每一條都要寫理由。**
 5. **不要全部寫 Full Block。**

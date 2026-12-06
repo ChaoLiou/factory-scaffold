@@ -236,6 +236,8 @@ skill 裡寫「不要改 `fac-*`」是 skill 層 —— 它依賴工人記得。
 
 **它推不了核准。** 規格站寫得了 `spec.json`，所以它改得到 `approved`。「`approved` 只有廠主能設」原本只寫在 `fac-spec`，是 skill 層。現在 `push-spec.sh` 在 rebase 之後、push 之前比 origin 上的那一版與要推的那一版：任何一道的 `approved` 變了就不推（腳手架 #52）。
 
+**預先核准是唯一的例外，而且例外的開關也在廠主那一側。** origin 上那一版有 `preapproved` 時，`push-spec.sh` 准規格站把寫出來的那一道一起設成 `true`；還沒寫出來的照樣不准，`preapproved` 本身它改不了也刪不了。寫 `preapproved` 的只有 `approve-spec.sh <feature> all`。
+
 廠主不在控制台時，核准走另一支 `.factory/approve-spec.sh`。它不在規格站的清單上。它只准把一道的 `approved` 從 `false` 改成 `true`，那一道要已經寫出來、前一道要已經核准，而且一定要帶廠主原話與出處。原話進 commit 訊息，也貼到任務上。兩支推的那一段共用 `.factory/spec-git.sh`，檢查只寫一份。
 | `factory-checks` 在預設分支上對 `specs/` 的 push 補跑一次 | 「預設分支一定過了 CI」事後成立。紅了在 commit 上看得到 |
 
