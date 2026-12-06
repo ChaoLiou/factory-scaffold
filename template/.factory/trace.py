@@ -11,11 +11,16 @@ run-worker.sh 裡，格式就會分岔 —— 每座各寫一份，2.5 的「定
 
     {"type": "init",        "t": <秒>, "model": ..., "session_id": ...}
     {"type": "tool_use",    "t": <秒>, "id": ..., "name": ..., "input": {...}}
-    {"type": "tool_result", "t": <秒>, "id": ..., "is_error": bool, "denied": bool}
+    {"type": "tool_result", "t": <秒>, "id": ..., "is_error": bool, "denied": bool, "size": <字元數>}
+    {"type": "turn",        "t": <秒>, "usage": {...}}
     {"type": "result",      "t": <秒>, "subtype": ..., "num_turns": ..., "duration_ms": ...,
                             "usage": {...}, "total_cost_usd": ..., "result": <工人最後的文字>}
 
 範本的 .factory/worker/stream-view.py 寫的就是這個格式。看不懂的行略過，不停。
+
+`turn` 是一次模型呼叫，usage 只有數字，在那次呼叫結束時寫（排在它的 tool_use 之後）。
+`size` 是工具回傳內容的字元數，不帶內容。這兩個是後來加的（腳手架 #87），舊的原料沒有，
+沒有就不寫那一格。
 
 產出：OTLP JSON（ExportTraceServiceRequest），一輪一個檔案，放在 factory.json 的 trace.path。
 
@@ -23,8 +28,9 @@ run-worker.sh 裡，格式就會分岔 —— 每座各寫一份，2.5 的「定
 |---|---|
 | trace | **一筆任務一個 trace。** trace id 由 repo 名與任務編號算出來，同一筆任務的每一站落在同一個 trace |
 | 一站的 span | 這一輪。名字是 skill，帶任務編號、開始與結束的 commit、模型、輪數、token、結果、被擋幾次 |
-| 子 span | 每一個工具呼叫一個。只帶工具名與目標（指令、檔案路徑、模式），不帶寫進去的內容 |
-| 語意慣例 | OpenInference：openinference.span.kind 是 AGENT 或 TOOL，llm.* 與 tool.name |
+| 子 span | 每一個工具呼叫一個。只帶工具名與目標（指令、檔案路徑、模式）與回傳多大，不帶寫進去的內容 |
+| 模型的子 span | 每一次模型呼叫一個（原料有 `turn` 才有）。帶那一次的 token，看得出脈絡是在哪一步變大的 |
+| 語意慣例 | OpenInference：openinference.span.kind 是 AGENT、LLM 或 TOOL，llm.* 與 tool.name |
 
 推理文字不在原料裡，所以也不會在 span 裡。工人最後的回報也不放 —— 它是工人的自述。
 
@@ -110,6 +116,60 @@ def trace_config(root):
     return t.get("backend", "files"), t.get("path", ".factory/traces")
 
 
+def token_attrs(usage):
+    """usage 換成 llm.token_count.*。根 span 與模型的子 span 用同一套算法。"""
+    prompt = int(usage.get("input_tokens") or 0)
+    cache_read = int(usage.get("cache_read_input_tokens") or 0)
+    cache_write = int(usage.get("cache_creation_input_tokens") or 0)
+    completion = int(usage.get("output_tokens") or 0)
+    return [
+        attr("llm.token_count.prompt", prompt + cache_read + cache_write),
+        attr("llm.token_count.prompt_details.cache_read", cache_read),
+        attr("llm.token_count.prompt_details.cache_write", cache_write),
+        attr("llm.token_count.completion", completion),
+        attr("llm.token_count.total", prompt + cache_read + cache_write + completion),
+    ]
+
+
+def llm_spans(events, trace_id, root_id, start):
+    """每一行 turn 一個模型的子 span。
+
+    開始：上一筆工具結果回來的時候（第一次呼叫是這一輪的開始）。模型從那時候起在想。
+    結束：這次呼叫的第一個 tool_use；沒叫工具就是 turn 寫出的時候。
+    turn 是那次呼叫結束時才寫的，所以排在它的 tool_use 之後 —— 時間要往回找。"""
+    spans = []
+    cursor = start
+    first_use = None
+    n = 0
+    for e in events:
+        kind = e.get("type")
+        if kind == "tool_use" and first_use is None:
+            first_use = e["t"]
+        elif kind == "tool_result":
+            cursor = max(cursor, e["t"])
+        elif kind == "turn":
+            usage = e.get("usage")
+            if not isinstance(usage, dict):
+                first_use = None
+                continue
+            n += 1
+            end = first_use if first_use is not None and first_use >= cursor else e["t"]
+            spans.append({
+                "traceId": trace_id,
+                "spanId": secrets.token_hex(8),
+                "parentSpanId": root_id,
+                "name": "llm",
+                "kind": 1,
+                "startTimeUnixNano": nanos(cursor),
+                "endTimeUnixNano": nanos(max(end, cursor)),
+                "attributes": [attr("openinference.span.kind", "LLM"), attr("fac.turn", n)]
+                + token_attrs(usage),
+                "status": {"code": 1},
+            })
+            first_use = None
+    return spans
+
+
 def build(events, a, repo, now):
     trace_id = hashlib.sha256(f"{repo}#{a.task}".encode()).hexdigest()[:32]
     root_id = secrets.token_hex(8)
@@ -137,6 +197,8 @@ def build(events, a, repo, now):
             attr("fac.tool.denied", denied),
             attr("fac.tool.answered", r is not None),
         ]
+        if r and isinstance(r.get("size"), int) and not isinstance(r.get("size"), bool):
+            attrs.append(attr("fac.tool.result_size", r["size"]))
         children.append({
             "traceId": trace_id,
             "spanId": secrets.token_hex(8),
@@ -148,6 +210,8 @@ def build(events, a, repo, now):
             "attributes": attrs,
             "status": {"code": 2, "message": "denied" if denied else "error"} if failed or denied else {"code": 1},
         })
+
+    children += llm_spans(events, trace_id, root_id, start)
 
     # 結果：成功、失敗、還是停下來。停下來的判斷不在這裡 —— 那是派工看簽名的事。
     if result is None:
@@ -181,16 +245,7 @@ def build(events, a, repo, now):
     if init.get("session_id"):
         attrs.append(attr("session.id", init["session_id"]))
     if result is not None:
-        prompt = int(usage.get("input_tokens") or 0)
-        cache_read = int(usage.get("cache_read_input_tokens") or 0)
-        cache_write = int(usage.get("cache_creation_input_tokens") or 0)
-        completion = int(usage.get("output_tokens") or 0)
-        attrs += [
-            attr("llm.token_count.prompt", prompt + cache_read + cache_write),
-            attr("llm.token_count.prompt_details.cache_read", cache_read),
-            attr("llm.token_count.prompt_details.cache_write", cache_write),
-            attr("llm.token_count.completion", completion),
-            attr("llm.token_count.total", prompt + cache_read + cache_write + completion),
+        attrs += token_attrs(usage) + [
             attr("fac.num_turns", int(result.get("num_turns") or 0)),
         ]
         if isinstance(result.get("total_cost_usd"), (int, float)):
