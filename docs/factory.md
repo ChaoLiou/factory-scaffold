@@ -895,7 +895,7 @@ L1 與 L2 要重新看這一節。**它依賴「審查關卡的人看得懂 diff
 
 被擋的次數也是監控站「工人有沒有繞圈」的固定欄位。被擋多次而回報說沒有繞路，就是離群值。
 
-範本的 `run-worker.sh` 起 `claude -p --output-format stream-json`，經 `.factory/worker/stream-view.py` 翻成一行一句，動作存進 `.factory/runs/`，最後印那幾行 `fac-blocked:`。要跑在 container 裡，看 `factory.json` 的 `worker.container`。這些都是起始值，工廠可以改，但兩個約定不能掉。
+範本的 `run-worker.sh` 起 `claude -p --output-format stream-json`，經 `.factory/worker/stream-view.py` 翻成一行一句，動作存進 `.factory/runs/`，最後印那幾行 `fac-blocked:`。它帶 `--include-partial-messages`：不帶的話，每一次模型呼叫的輸出 token 是呼叫開始時的值，加總只有整輪的三成（腳手架 #91）。要跑在 container 裡，看 `factory.json` 的 `worker.container`。這些都是起始值，工廠可以改，但兩個約定不能掉。
 
 #### 5.5.5.7 一次起好幾個工人
 

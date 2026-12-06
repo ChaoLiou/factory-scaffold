@@ -12,13 +12,15 @@ run-worker.sh 裡，格式就會分岔 —— 每座各寫一份，2.5 的「定
     {"type": "init",        "t": <秒>, "model": ..., "session_id": ...}
     {"type": "tool_use",    "t": <秒>, "id": ..., "name": ..., "input": {...}}
     {"type": "tool_result", "t": <秒>, "id": ..., "is_error": bool, "denied": bool, "size": <字元數>}
-    {"type": "turn",        "t": <秒>, "usage": {...}}
+    {"type": "turn",        "t": <秒>, "start": <秒，可以沒有>, "usage": {...}}
     {"type": "result",      "t": <秒>, "subtype": ..., "num_turns": ..., "duration_ms": ...,
                             "usage": {...}, "total_cost_usd": ..., "result": <工人最後的文字>}
 
 範本的 .factory/worker/stream-view.py 寫的就是這個格式。看不懂的行略過，不停。
 
 `turn` 是一次模型呼叫，usage 只有數字，在那次呼叫結束時寫（排在它的 tool_use 之後）。
+有 `start` 的 turn 從 message_start 到 message_delta 量的（`--include-partial-messages`），
+模型的子 span 直接用那兩個時間，輸出 token 也是那次呼叫最後的（腳手架 #91）。
 `size` 是工具回傳內容的字元數，不帶內容。這兩個是後來加的（腳手架 #87），舊的原料沒有，
 沒有就不寫那一格。
 
@@ -154,6 +156,10 @@ def llm_spans(events, trace_id, root_id, start):
                 continue
             n += 1
             end = first_use if first_use is not None and first_use >= cursor else e["t"]
+            if isinstance(e.get("start"), (int, float)):
+                # 呼叫開始與結束都量到了。並行的工具結果可能在 message_delta 之前回來，
+                # 那時 cursor 已經往後推，不能拿它當開始。
+                cursor, end = e["start"], e["t"]
             spans.append({
                 "traceId": trace_id,
                 "spanId": secrets.token_hex(8),

@@ -3,7 +3,11 @@
 
 **這一份是這座工廠自己的，腳手架不碰它。** 範本只是起始值。
 
-用法：claude -p ... --output-format stream-json --verbose | stream-view.py <紀錄檔>
+用法：claude -p ... --output-format stream-json --verbose --include-partial-messages | stream-view.py <紀錄檔>
+
+--include-partial-messages 不給也跑得動，但每一步的輸出 token 會偏低：
+assistant 事件帶的 usage 是那次呼叫開始時的。給了，串流多送 message_delta，
+裡面是那次呼叫最後的 usage，turn 就照它記（腳手架 #91）。
 
 畫面上：每一個工具呼叫一行，被擋的標出來，最後印結果。
 紀錄檔：每一行一個事件，JSON。**推理文字丟掉，動作留著**（CLAUDE.md「動作紀錄」）。
@@ -62,6 +66,9 @@ def main():
     # 並行的工具呼叫會被 user 事件切開（工具 A、結果 A、工具 B），同一個 id 回來時不再寫（#139）。
     pending = {"id": None, "usage": None}
     written = set()
+    # 有 stream_event 就是 --include-partial-messages。那時 turn 只從 message_delta 寫，
+    # assistant 事件的 usage 不用：它的輸出 token 是呼叫開始時的（#91）。
+    partial = {"on": False, "id": None, "start": None}
 
     def flush_turn():
         if pending["usage"]:
@@ -102,7 +109,20 @@ def main():
         if kind in ("user", "result"):
             flush_turn()
 
-        if kind == "system" and ev.get("subtype") == "init":
+        if kind == "stream_event":
+            partial["on"] = True
+            se = ev.get("event") or {}
+            if se.get("type") == "message_start":
+                partial["id"] = (se.get("message") or {}).get("id")
+                partial["start"] = time.time()
+            elif se.get("type") == "message_delta":
+                nums = numbers(se.get("usage"))
+                if nums:
+                    keep({"type": "turn", "t": time.time(), "start": partial["start"], "usage": nums})
+                partial["id"] = partial["start"] = None
+            # 其他的 partial 事件是一個字一個字的內容。推理文字不留，畫面上也不印。
+
+        elif kind == "system" and ev.get("subtype") == "init":
             say(f"開始  模型 {ev.get('model', '?')}")
             keep({"type": "init", "t": time.time(), "model": ev.get("model"),
                   "session_id": ev.get("session_id"), "tools": ev.get("tools")})
@@ -112,7 +132,7 @@ def main():
             mid = msg.get("id")
             if mid is None or mid != pending["id"]:
                 flush_turn()
-            nums = numbers(msg.get("usage")) if mid is None or mid not in written else {}
+            nums = numbers(msg.get("usage")) if (mid is None or mid not in written) and not partial["on"] else {}
             if nums:
                 pending["usage"] = nums
                 # 沒有 id 就去不了重：每個事件各記一行
