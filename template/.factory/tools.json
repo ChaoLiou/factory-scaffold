@@ -48,9 +48,10 @@
         "Bash(gh issue view:*)",
         "Bash(gh issue edit:*)",
         "Bash(npm:*)",
-        "Bash(npx:*)"
+        "Bash(npx:*)",
+        "Bash(python3:*)"
       ],
-      "why": "唯一會改產品程式碼的一站。測試與建置指令讀 checks.json。gh issue 只給 view 與 edit：它要讀任務內文、開完 PR 換成 fac-in-pr，但不開新任務、不關任務。2026-12-03 第一次派實作站，少這兩格就卡在第一步"
+      "why": "唯一會改產品程式碼的一站。測試與建置指令讀 checks.json。gh issue 只給 view 與 edit：它要讀任務內文、開完 PR 換成 fac-in-pr，但不開新任務、不關任務。2026-12-03 第一次派實作站，少這兩格就卡在第一步。python3：工廠自己的零件（stream-view.py、trace.py、dispatch.py）是 Python，任務要改它們，實作站得跑得了它們才驗得了。映像本來就裝了 python3。它不比 npm 多開一扇門：npm 本來就能跑任意腳本，牆是 container 與不給權杖，不是這張清單（腳手架 #88）"
     },
     "fac-review": {
       "allow": [
