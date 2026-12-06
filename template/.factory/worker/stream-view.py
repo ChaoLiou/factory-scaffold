@@ -57,6 +57,33 @@ def main():
             out.write(json.dumps(event, ensure_ascii=False) + "\n")
             out.flush()
 
+    # 一次模型呼叫一行 turn。同一個 message.id 的事件只留最後一個 usage，
+    # 換 id、出現 user 或 result、串流結束時才寫出。
+    pending = {"id": None, "usage": None}
+
+    def flush_turn():
+        if pending["usage"]:
+            keep({"type": "turn", "t": time.time(), "usage": pending["usage"]})
+        pending["id"] = None
+        pending["usage"] = None
+
+    def numbers(usage):
+        if not isinstance(usage, dict):
+            return {}
+        return {k: v for k, v in usage.items()
+                if isinstance(v, (int, float)) and not isinstance(v, bool)}
+
+    def size_of(content):
+        if isinstance(content, str):
+            return len(content)
+        if isinstance(content, list):
+            total = 0
+            for c in content:
+                t = c.get("text") if isinstance(c, dict) else None
+                total += len(t) if isinstance(t, str) else 0
+            return total
+        return 0
+
     for raw in sys.stdin:
         raw = raw.strip()
         if not raw:
@@ -68,13 +95,27 @@ def main():
             continue
         kind = ev.get("type")
 
+        if kind in ("user", "result"):
+            flush_turn()
+
         if kind == "system" and ev.get("subtype") == "init":
             say(f"開始  模型 {ev.get('model', '?')}")
             keep({"type": "init", "t": time.time(), "model": ev.get("model"),
                   "session_id": ev.get("session_id"), "tools": ev.get("tools")})
 
         elif kind == "assistant":
-            for block in (ev.get("message") or {}).get("content") or []:
+            msg = ev.get("message") or {}
+            mid = msg.get("id")
+            if mid is None or mid != pending["id"]:
+                flush_turn()
+            nums = numbers(msg.get("usage"))
+            if nums:
+                pending["usage"] = nums
+                # 沒有 id 就去不了重：每個事件各記一行
+                pending["id"] = mid
+            elif mid is not None:
+                pending["id"] = mid
+            for block in msg.get("content") or []:
                 if block.get("type") == "tool_use":
                     names[block.get("id")] = block.get("name")
                     calls[block.get("id")] = describe(block.get("name"), block.get("input") or {})
@@ -101,7 +142,8 @@ def main():
                     say(f"  {'被擋' if denied else '失敗'}：{short(text)}")
                 keep({"type": "tool_result", "t": time.time(), "id": block.get("tool_use_id"),
                       "name": names.get(block.get("tool_use_id")),
-                      "is_error": bool(block.get("is_error")), "denied": denied})
+                      "is_error": bool(block.get("is_error")), "denied": denied,
+                      "size": size_of(content)})
 
         elif kind == "result":
             failed = bool(ev.get("is_error")) or ev.get("subtype") != "success"
@@ -115,6 +157,8 @@ def main():
                   "duration_ms": ev.get("duration_ms"), "usage": usage,
                   "total_cost_usd": ev.get("total_cost_usd"), "result": ev.get("result")})
             print("\n" + (ev.get("result") or ""), flush=True)
+
+    flush_turn()
 
     for b in blocked:
         print(f"fac-blocked: {b}", flush=True)

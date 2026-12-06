@@ -295,7 +295,7 @@ flowchart LR
 
 | | 定了什麼 |
 |---|---|
-| 格式 | **OpenTelemetry 的 span。** 一筆任務一個 trace，一站跑一輪一個 span，每個工具呼叫一個子 span。欄位照 OpenInference 的語意慣例 |
+| 格式 | **OpenTelemetry 的 span。** 一筆任務一個 trace，一站跑一輪一個 span，每個工具呼叫、每次模型呼叫各一個子 span。讀子 span 的人要看 `openinference.span.kind` 分 `TOOL` 與 `LLM`（腳手架 #87）。欄位照 OpenInference 的語意慣例 |
 | 主鍵 | span 上帶**任務編號**與 commit。監控站開任務時用它回推是哪一次改動 |
 | 誰寫 | **`run-worker.sh` 在工人結束之後包在外面寫**，叫共用的 `.factory/trace.py`。不靠工人記得寫 |
 | 存在哪 | `factory.json` 的 `trace.backend`。**預設 `files`**：OTLP JSON 檔案，放在 repo 目錄的 `.factory/traces/`，**不進版本控制** |
