@@ -420,6 +420,7 @@ gh issue create --title "<標題>" --body-file .factory/tmp/<feature>-<塊>.md -
 1. 確認每一筆子任務都關了。`gh issue view <這一筆> --json subIssues` 看得到。
 2. 把 `tasks.md` 裡還沒勾的列出來。有的話**停下來**，在任務上留言列出來 —— 那是漏了的一塊，不是做完了。
 3. 都勾了：`phase` 改成 `done`，跑 `push-spec.sh`，然後關掉這一筆，留言列出每一筆子任務。
+   關之前先撕掉 `fac-needs-spec`：`gh issue edit <這一筆> --remove-label fac-needs-spec`，再 `gh issue close`。關著的任務帶狀態標籤，控制台的篩選與外迴圈都會以為它還在等規格（腳手架 #104）。
 
 你不需要知道 PR 合併了沒。子任務關了就是合併並上線了 —— 那是上線站的事。
 

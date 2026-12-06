@@ -114,6 +114,8 @@ gh pr view task/<任務編號> --json number,state,mergedAt,mergeCommit,headRefO
 
 **沒有 `fac-shipped` 標籤。** 關掉任務本身就是那個狀態。
 
+**關之前先撕掉 `fac-evidence`**：`gh issue edit <任務> --remove-label fac-evidence`，再 `gh issue close`。3.1 寫「合併就是上線」直接關掉的時候也一樣。關著的任務帶狀態標籤，外迴圈算「從哪個標籤關掉」會被汙染（腳手架 #104）。
+
 ### 3.4 失敗了停下來
 
 | 情況 | 怎麼辦 |
