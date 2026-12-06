@@ -82,6 +82,11 @@ NEEDS_DECLARATIONS = {"fac-implement", "fac-verify"}
 # trace.py 的 LIMIT_RE 是同一條，改一邊要改另一邊（#60）。
 LIMIT_RE = re.compile(r"hit your .{0,40}limit|usage limit|rate limit", re.I)
 
+# 撞到用量上限之後多久不起任何工人。上限是整個帳號的，不是那一筆任務的：
+# 馬上重派只會在一秒內再撞一次，留下一堆空的 span（腳手架 #93）。
+# factory.json 的 dispatch.limit_cooldown_minutes 有給就蓋過它。
+LIMIT_COOLDOWN_MINUTES = 15
+
 # 可以並行的站。實作站各在自己的 worktree，審查站只讀。數量看 factory.json 的 dispatch.parallel。
 PARALLEL_OK = {"fac-implement", "fac-review"}
 
@@ -617,7 +622,7 @@ def finish(factory: Path, conf, state, outcomes, job, prefix):
         with WRITE_LOCK:
             state.pop(key, None)
             save_state(factory, state)
-        print(f"{prefix}       撞到用量上限。撤掉簽名，下一輪重派")
+        print(f"{prefix}       撞到用量上限。撤掉簽名，冷卻之後重派")
     else:
         now = current_signature(factory, number)
         if code != 0:
@@ -632,10 +637,32 @@ def finish(factory: Path, conf, state, outcomes, job, prefix):
         elif blocked:
             print(f"{prefix}       工人被擋了 {len(blocked)} 次。貼一則留言到 #{number}")
             report(factory, number, skill, result, code, tail, blocked)
+        if result == "advanced" and now and DISPATCH.get(now, (1,))[0] is None:
+            # 停在不派工的標籤（例如 fac-needs-decision）也記下來，跟主迴圈看到它時一樣。
+            # 不記的話，廠主在下一輪派工之前就回完、把標籤送回原站，
+            # 簽名跟這一次一樣，派工以為派過了，任務卡住（腳手架 #94）。
+            with WRITE_LOCK:
+                state[key] = now
+                save_state(factory, state)
     with WRITE_LOCK:
         outcomes[key] = {"signature": sig, "skill": skill, "result": result,
                          "exit": code, "blocked": len(blocked), "at": at}
         save_json(factory, OUTCOME_FILE, outcomes)
+
+
+def limit_cooldown(conf, outcomes):
+    """最近一次撞到用量上限之後，還要等幾分鐘。不用等回 0。"""
+    minutes = (conf.get("dispatch") or {}).get("limit_cooldown_minutes", LIMIT_COOLDOWN_MINUTES)
+    last = max((o.get("at", "") for o in outcomes.values()
+                if isinstance(o, dict) and o.get("result") == "limit"), default="")
+    if not last:
+        return 0
+    try:
+        at = datetime.strptime(last, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+    except ValueError:
+        return 0
+    left = float(minutes) - (datetime.now(timezone.utc) - at).total_seconds() / 60
+    return max(0, int(left + 0.999))
 
 
 def main(argv):
@@ -731,6 +758,11 @@ def main(argv):
                       + ("……" if len(gaps) > 4 else ""))
                 continue
         sig = signature(label, spec)
+        if state.get(key) != sig:
+            wait = limit_cooldown(conf, outcomes)
+            if wait:
+                print(f"#{number:<5} {label:22} 不派工。等用量上限解除，還要約 {wait} 分鐘。{skill}")
+                continue
         if state.get(key) == sig:
             last = outcomes.get(key) or {}
             if last.get("signature") == sig and last.get("result") in ("failed", "stopped"):

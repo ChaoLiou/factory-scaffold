@@ -25,7 +25,8 @@
     "monitor_every_rounds": 1,
     "improve_every_days": 7,
     "parallel": 1,
-    "note": "排程不是一個服務。派工看工廠帳本的最後一列，自己算該不該跑監控與外迴圈。parallel 是一輪最多同時起幾個實作站或審查站的工人，其他站一次一個"
+    "limit_cooldown_minutes": 15,
+    "note": "排程不是一個服務。派工看工廠帳本的最後一列，自己算該不該跑監控與外迴圈。parallel 是一輪最多同時起幾個實作站或審查站的工人，其他站一次一個。limit_cooldown_minutes 是撞到用量上限之後幾分鐘內不起任何工人"
   },
 
   "browser": {
