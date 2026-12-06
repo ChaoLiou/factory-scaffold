@@ -64,7 +64,10 @@ worker=(claude -p "載入 $skill 這份 skill，然後用它處理任務 #$task�
 - gh 的 JSON 輸出用 --jq 篩，不要接 python。
 - 被擋一次就換成上面的寫法。換了還是被擋，就停下來回報，不要找別的路繞過去。" \
   --allowedTools "${allowed[@]}" \
-  --output-format stream-json --verbose)
+  --output-format stream-json --verbose --include-partial-messages)
+
+# --include-partial-messages 讓串流多送 message_delta，那裡才有每一次呼叫最後的輸出 token。
+# 串流因此變大很多（一個字一個事件），但 stream-view.py 只留 turn，紀錄檔不變大（腳手架 #91）。
 
 # 每一輪的動作存一份，在 .factory/runs/。不進版本控制。推理文字丟掉，動作留著。
 # 工人結束之後由這裡包在外面轉成 OpenTelemetry 的 span，不靠工人自己記得寫（腳手架 #39）。
