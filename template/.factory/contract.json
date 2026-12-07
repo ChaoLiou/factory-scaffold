@@ -5,7 +5,8 @@
   "preview": {
     "up_command": "{{PREVIEW_UP_COMMAND}}",
     "address": "{{PREVIEW_ADDRESS}}",
-    "ready_timeout_seconds": 600
+    "ready_timeout_seconds": 600,
+    "scenarios": []
   },
 
   "seed": {
