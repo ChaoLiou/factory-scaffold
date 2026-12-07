@@ -740,6 +740,28 @@ def finish(factory: Path, conf, state, outcomes, job, prefix):
         save_json(factory, OUTCOME_FILE, outcomes)
 
 
+def wakeup_gap(factory: Path, conf):
+    """沒有東西會再叫醒派工的話，回一句為什麼。有就回 None（腳手架 #106）。
+
+    factory.json 的 dispatch.poll 宣告叫醒派工的是什麼：cron 或 manual。
+    宣告 cron 就看 crontab 裡有沒有跑這座工廠的 dispatch.py run。讀不到 crontab 也算沒有 ——
+    不知道就當作沒有，跟 blocked-by 讀不到時一樣。"""
+    poll = (conf.get("dispatch") or {}).get("poll") or "manual"
+    if poll != "cron":
+        return f"factory.json 的 dispatch.poll 是 {poll}：只有廠主再跑一次 run，派工才會再動"
+    try:
+        done = subprocess.run(["crontab", "-l"], capture_output=True, text=True)
+    except OSError:
+        return "dispatch.poll 是 cron，但這台機器沒有 crontab 指令"
+    lines = [l for l in done.stdout.splitlines()
+             if not l.lstrip().startswith("#") and "dispatch.py run" in l]
+    if done.returncode != 0 or not lines:
+        return "dispatch.poll 是 cron，但 crontab 裡沒有一行跑 dispatch.py run"
+    if not any(str(factory) in l for l in lines):
+        return f"dispatch.poll 是 cron，但 crontab 裡跑 dispatch.py run 的那幾行都不在 {factory}"
+    return None
+
+
 def limit_cooldown(conf, outcomes):
     """最近一次撞到用量上限之後，還要等幾分鐘。不用等回 0。"""
     minutes = (conf.get("dispatch") or {}).get("limit_cooldown_minutes", LIMIT_COOLDOWN_MINUTES)
@@ -900,6 +922,20 @@ def main(argv):
         with ThreadPoolExecutor(max_workers=parallel) as pool:
             list(pool.map(lambda j: finish(factory, conf, state, outcomes, j,
                                            prefix=f"#{j[0]} │ "), later))
+
+    # 沒有東西會再叫醒派工就說出來。撞到用量上限的那一筆最需要它：
+    # 冷卻只在有人再叫派工時才有用，沒有 cron 就停在那裡直到有人回來看（腳手架 #106）。
+    gap = wakeup_gap(factory, conf)
+    if gap:
+        limited = [k for k, o in outcomes.items() if isinstance(o, dict) and o.get("result") == "limit"
+                   and state.get(k) is None]
+        if limited:
+            ids = "、".join(f"#{k}" for k in limited)
+            print(f"\n**{ids} 撞到用量上限，不會自己重派。** {gap}。"
+                  "\n用量重置之後再跑一次 run，或照 docs/factory.md 5.5.5.1 裝 cron，"
+                  "並把 dispatch.poll 改成 cron。")
+        else:
+            print(f"\n提醒：{gap}。要自己跑就照 docs/factory.md 5.5.5.1 裝 cron，並把 dispatch.poll 改成 cron。")
 
     if action != "run":
         print("\n這是 plan。要真的派工加 run。")
