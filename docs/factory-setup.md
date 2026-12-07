@@ -289,7 +289,7 @@
 | 監控從哪讀資料 | `factory.json` 的 `monitor.sources` | 監控站什麼都看不到 |
 | CI 四項的指令 | `checks.json` 的 `ci` | CI 綠得沒有意義。CI 骨架看到 `{{` 會直接紅 |
 | 工人的映像的基底 | `factory.json` 的 `worker.container.base_image` | CI 起不來。合併前檢查跑在這個映像裡 |
-| 排程 | `factory.json` 的 `dispatch`，加上一行 cron 跑 `dispatch.py run` | 監控與外迴圈永遠不跑。沒有 cron 的話每一站都要廠主手動推一下。見 `docs/factory.md` 5.5.5.1 |
+| 排程 | `factory.json` 的 `dispatch`，加上一行 cron 跑 `dispatch.py run`，`dispatch.poll` 改成 `cron` | 監控與外迴圈永遠不跑。沒有 cron 的話每一站都要廠主手動推一下，撞到用量上限的那一筆停到有人回來。派工每一輪會提醒。見 `docs/factory.md` 5.5.5.1 |
 | 動作紀錄存在哪 | `factory.json` 的 `trace` | 外迴圈與監控站看不到工人怎麼做到的 |
 | 語意 diff 的工具 | `factory.json` 的 `diff` | 審查站的五點被換行與縮排的噪音淹掉 |
 | 要不要開 skill 自動最佳化 | `factory.json` 的 `improve` | 外迴圈不知道要不要先跑最佳化工具。預設 `none` 也算有值 |
