@@ -11,6 +11,8 @@
 .factory/dispatch-outcome.json
 # 同一時間只准一輪派工的鎖。
 .factory/dispatch-run.lock
+# cron 跑派工的輸出。這台機器上的事。
+.factory/dispatch.log
 
 # 每一輪工人的動作紀錄。這台機器上的事，不進版本控制。
 .factory/runs/
