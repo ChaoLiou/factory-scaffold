@@ -206,8 +206,7 @@
 | `preview.up_command` | 3.1 | 從乾淨的 checkout 在容器裡起預覽的那一個指令 |
 | `preview.address` | 3.1 | 起來之後打哪裡。只在那台 CI 機器上有效 |
 | `preview.ready_timeout_seconds` | 3.2 | 等預覽起來，等多久 |
-
-原本的 `read_from`、`match`、`commit_check`、`service_token_env` 四格拿掉了。預覽從 PR 的 head commit 當場建，所以不用去 PR 上找位置、不用認哪一個部署、不用確認它指向哪個 commit，也不用帶 token。
+| `preview.scenarios[]` | `fac-verify` 3.5.2 | 預覽造得出哪些情境。每一條 `name`、`how`、`from`。一開始是空的 |
 | `seed.reset_command` | 3.3 | 把產品回到已知狀態的那個指令 |
 | `seed.ready_check` | 3.3 | 怎麼確認重置做完了 |
 | `login.applicable` | 3.5 | 第 3 題答「不用」的工廠填 `false` |
@@ -238,6 +237,24 @@
 容許清單寫在這裡，不寫在 skill 裡。每個產品的動態區域不一樣。
 
 `why` 是必填的。沒有理由的那一條，下次沒有人敢刪。
+
+### 7.5 預覽造得出的情境
+
+初始資料只走得到一條路，通常是「一切正常」。修 bug 的那一筆要的往往是另一條：讀取失敗、清單是空的、資料超過一頁。
+
+產品可以讓預覽造出那條路，例如網址多帶一個參數。**造得出來要登記在 `preview.scenarios`**，不然驗證站讀不到 —— 方法寫在別的功能的 `design.md` 裡，它不會去翻。
+
+| 欄位 | 內容 |
+|---|---|
+| `name` | 一句話，那個情境是什麼。例如「一類資料讀取失敗」 |
+| `how` | 怎麼造。網址參數、環境變數、重置指令多帶的一個引數 |
+| `from` | 是哪一份規格加的。`specs/<feature>/` |
+
+這一格是產品的形狀，不是第四項要求：一條都沒有也照樣合格。它只讓驗證站在說「預覽操作不到」之前有東西可以對（腳手架 #111）。
+
+### 7.6 拿掉的四格
+
+原本的 `read_from`、`match`、`commit_check`、`service_token_env` 四格拿掉了。預覽從 PR 的 head commit 當場建，所以不用去 PR 上找位置、不用認哪一個部署、不用確認它指向哪個 commit，也不用帶 token。
 
 **形狀由 CI 擋。** `.factory/ci.py` 跑之前先查：每一條只有這三個欄位、都不是空的，`kind` 對得上 `product_form`。格式同時寫在 `fac-verify` 5.1.1 —— 這一份不在工廠裡，實作站要加容許清單時查不到它（腳手架 #83）。
 

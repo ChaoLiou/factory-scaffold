@@ -309,6 +309,14 @@ specs/<feature>/
 
 這一條也要對 `tasks.md`：限定那一塊只准打哪幾個介面的話，畫面要的欄位都要在那幾個介面裡。
 
+### 4.5 讓預覽造得出新情境，就要登記
+
+design 讓預覽多一個造情境的方法 —— 例如網址加一個參數就讓某一類讀取失敗 —— 同一塊就要把它登記進 `.factory/contract.json` 的 `preview.scenarios`：`name`、`how`、`from`。見腳手架的 `docs/product-contract.md` 7.5。
+
+那一塊的第 5 節要列出 `contract.json`，任務內文要寫明「改 `contract.json` 的 `preview.scenarios`」。實作站只在任務寫明時改那一份。
+
+不登記的話，方法只活在這一份 `design.md` 裡。下一筆修 bug 的驗證站讀不到，會判「預覽操作不到」，只錄到沒壞的那條路（腳手架 #111）。
+
 ## 5. 第三道：tasks.md
 
 ```markdown

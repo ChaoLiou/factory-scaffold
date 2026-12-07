@@ -48,9 +48,9 @@ DISPATCH = {
 
 # 不由標籤觸發的三個。
 NOT_BY_LABEL = [
-    ("廠主合併了 PR", "fac-ship", "唯一有部署權限的那一個"),
-    ("帳本上一列是上一輪", "fac-monitor", "從帳本算，不用排程器"),
-    ("帳本上一列超過門檻天數", "fac-improve-*", "同上。門檻在 factory.json"),
+    ("fac-evidence 而 PR 合併了", "fac-ship", "唯一有部署權限的那一個。派工去問 PR"),
+    ("帳本量測最後一列不是今天", "fac-monitor", "從帳本算，不用排程器。一天最多起一次"),
+    ("帳本的帳超過門檻天數", "fac-improve-*", "不起工人，開一筆 fac-needs-decision 提醒廠主"),
 ]
 
 KIND_LABELS = {"fac-kind-bug", "fac-kind-feature", "fac-kind-copy", "fac-kind-chore"}
@@ -98,6 +98,25 @@ PARALLEL_OK = {"fac-implement", "fac-review"}
 
 # 並行時寫 dispatch-state.json、dispatch-outcome.json 與印輸出要排隊。
 WRITE_LOCK = threading.Lock()
+
+# 上線站不由標籤觸發：任務停在 fac-evidence，而它的 PR 合併了（腳手架 #110）。
+# 合併就是驗證關卡的點頭，所以那時候派工自己去問 PR，不等任何人換標籤。
+SHIP_LABEL = "fac-evidence"
+# 簽名多帶這一段，跟「還在等廠主合併」的 fac-evidence 分得開。
+MERGED_MARK = "merged"
+
+# 監控站不綁任務。run-worker.sh 照舊要一個編號，給 0（腳手架 #112）。
+MONITOR_TASK = 0
+# 監控與外迴圈的結果記在 dispatch-outcome.json 的這兩格。不是數字，控制台不讀它們。
+MONITOR_KEY = "monitor"
+IMPROVE_KEY = "improve"
+IMPROVE_SKILLS = ("fac-improve-triage", "fac-improve-spec", "fac-improve-implement",
+                  "fac-improve-review", "fac-improve-verify")
+IMPROVE_TITLE = "派工提醒：外迴圈到期"
+
+# 一次 run 最多跑幾輪。這一輪有任務往前就重排，下一站不用等下一次 cron（腳手架 #113）。
+# 上限是保險：超過就印出來，剩下的交給下一次被叫醒。
+MAX_ROUNDS = 10
 
 # 貼回任務的工人輸出，最多幾行。
 TAIL_LINES = 40
@@ -187,30 +206,57 @@ def worker_argv(template: str, skill: str, task: int):
     ]
 
 
-def ledger_last_day(factory: Path):
-    """工廠帳本最後一列的日期。排程不是服務，帳本就是那個時鐘。"""
+def ledger_last_day(factory: Path, section: str):
+    """工廠帳本某一節最後一列的日期。排程不是服務，帳本就是那個時鐘。
+
+    監控看「量測」，外迴圈看「帳」。不分節的話，監控每天記一列，外迴圈永遠不到期。
+    帳本沒有那一節（舊的格式）就看整份。"""
     path = factory / LEDGER
     if not path.is_file():
         return None
-    import re
-    days = re.findall(r"\b(20\d\d-\d\d-\d\d)\b", path.read_text(encoding="utf-8"))
-    return max(days) if days else None
+    days, everywhere, current = [], [], ""
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if line.startswith("## "):
+            current = line[3:].strip()
+            continue
+        m = re.match(r"\|\s*(20\d\d-\d\d-\d\d)\b", line)
+        if not m:
+            continue
+        everywhere.append(m.group(1))
+        if current == section:
+            days.append(m.group(1))
+    has_section = any(l.strip() == f"## {section}"
+                      for l in path.read_text(encoding="utf-8").splitlines())
+    pool = days if has_section else everywhere
+    return max(pool) if pool else None
 
 
-def due(factory: Path, conf):
-    """該不該跑監控與外迴圈。算出來的，不是排程器叫的。"""
+def today():
+    return datetime.now().date()
+
+
+def due(factory: Path, conf, outcomes):
+    """該不該跑監控與外迴圈。算出來的，不是排程器叫的。回 (監控, 外迴圈)，不到期的是 None。"""
     from datetime import date
-    last = ledger_last_day(factory)
     every = (conf.get("dispatch") or {}).get("improve_every_days", 7)
+    monitor = improve = None
+    last = ledger_last_day(factory, "量測")
     if last is None:
-        return ["監控（帳本還是空的，所以第一輪就該跑）"]
-    gap = (date.today() - date.fromisoformat(last)).days
-    out = []
-    if gap >= 1:
-        out.append(f"監控（帳本最後一列是 {last}，{gap} 天前）")
-    if gap >= every:
-        out.append(f"外迴圈（距今 {gap} 天，門檻 {every}）")
-    return out
+        monitor = "監控（帳本的量測還是空的，所以第一輪就該跑）"
+    else:
+        gap = (today() - date.fromisoformat(last)).days
+        if gap >= 1:
+            monitor = f"監控（帳本量測最後一列是 {last}，{gap} 天前）"
+    # 外迴圈的時鐘是帳的最後一列，或派工上一次提醒的那一天，取晚的。
+    # 廠主跑完外迴圈卻沒有東西要改的話帳不會多一列，只看帳會每一輪都提醒。
+    marks = [d for d in (ledger_last_day(factory, "帳"),
+                         (outcomes.get(IMPROVE_KEY) or {}).get("day")) if d]
+    last = max(marks) if marks else None
+    gap = (today() - date.fromisoformat(last)).days if last else None
+    if gap is None or gap >= every:
+        since = f"距今 {gap} 天" if gap is not None else "帳還是空的"
+        improve = f"外迴圈（{since}，門檻 {every}）"
+    return monitor, improve
 
 
 def load_state(factory: Path):
@@ -338,6 +384,19 @@ def run_worker(argv, cwd, prefix=""):
     return proc.wait(), list(tail), blocked
 
 
+def pr_state(factory: Path, number: int):
+    """任務的 PR 現在的狀態：OPEN、MERGED 或 CLOSED。讀不到回 None。
+
+    PR 用實作站的分支找，跟 fac-ship 2.0 同一條路（腳手架 #110）。"""
+    done = subprocess.run(
+        ["gh", "pr", "view", f"task/{number}", "--json", "state", "--jq", ".state"],
+        cwd=factory, capture_output=True, text=True,
+    )
+    if done.returncode != 0:
+        return None
+    return done.stdout.strip() or None
+
+
 def current_signature(factory: Path, number: int):
     """工人結束之後，這筆任務現在的簽名。任務關了回 None。"""
     done = subprocess.run(
@@ -350,6 +409,9 @@ def current_signature(factory: Path, number: int):
     if d.get("state") != "OPEN":
         return None
     label = status_label([l["name"] for l in d.get("labels", [])])
+    if label == SHIP_LABEL and pr_state(factory, number) == "MERGED":
+        # 上線站跑完沒關掉任務，簽名要跟派它時一樣，才判得出它停下來了。
+        return f"{label}|{MERGED_MARK}"
     spec = spec_for(factory, number) if DISPATCH.get(label, (None,))[0] == "fac-spec" else None
     return signature(label or "（沒有）", spec)
 
@@ -734,6 +796,7 @@ def finish(factory: Path, conf, state, outcomes, job, prefix):
         outcomes[key] = {"signature": sig, "skill": skill, "result": result,
                          "exit": code, "blocked": len(blocked), "at": at}
         save_json(factory, OUTCOME_FILE, outcomes)
+    return result
 
 
 def wakeup_gap(factory: Path, conf):
@@ -801,32 +864,83 @@ def main(argv):
         if held is None:
             print("另一輪派工正在跑。這一輪不做事。")
             return 0
-    sync(factory, pull=(action == "run"))
-    jobs = plan(factory)
-
-    if only is None:
-        for line in due(factory, conf):
-            print(f"排程   {line}")
-    else:
-        jobs = [j for j in jobs if j[0] == only]
-        if not jobs:
-            print(f"#{only} 不在派工的清單上：任務關了，或者它沒有派工認得的狀態標籤。")
-            return 1
-
-    if not jobs:
-        print("沒有開著的任務。")
-        return 0
 
     state = load_state(factory)
     outcomes = load_json(factory, OUTCOME_FILE)
+    worker = os.environ.get("FAC_WORKER_CMD") or conf["worker"]["command"]
+
+    # 一輪裡有任務往前，就重排再跑一輪，下一站不用等下一次 cron（腳手架 #113）。
+    # 只有「往前了」才重排：失敗、停下來的那一筆簽名已經記了，重排也不會再派它；
+    # 撞到用量上限就不重排，冷卻期間再排只會再撞一次。
+    # plan 只看一輪。--only 是廠主點名一站，也只跑一輪。
+    rounds = MAX_ROUNDS if action == "run" and only is None else 1
+    for r in range(rounds):
+        if r:
+            print(f"\n重排   上一輪有任務往前了。第 {r + 1} 輪")
+        sync(factory, pull=(action == "run"))
+        jobs = plan(factory)
+        if only is not None:
+            jobs = [j for j in jobs if j[0] == only]
+            if not jobs:
+                print(f"#{only} 不在派工的清單上：任務關了，或者它沒有派工認得的狀態標籤。")
+                return 1
+        if r == 0 and only is None:
+            for line in due(factory, conf, outcomes):
+                if line:
+                    print(f"排程   {line}")
+        if not jobs:
+            print("沒有開著的任務。")
+            results = []
+        else:
+            results = one_round(factory, conf, action, jobs, state, outcomes, worker)
+        if r == 0 and only is None and action == "run":
+            # 監控與外迴圈只在第一輪排。重排是為了產品產線，不要因為它多跑。
+            scheduled(factory, conf, state, outcomes, worker)
+        if "limit" in results or "advanced" not in results:
+            break
+    else:
+        if rounds > 1:
+            print(f"\n重排   連跑了 {rounds} 輪都還有任務往前。剩下的交給下一次被叫醒")
+
+    # 沒有東西會再叫醒派工就說出來。撞到用量上限的那一筆最需要它：
+    # 冷卻只在有人再叫派工時才有用，沒有 cron 就停在那裡直到有人回來看（腳手架 #106）。
+    gap = wakeup_gap(factory, conf)
+    if gap:
+        limited = [k for k, o in outcomes.items() if isinstance(o, dict) and o.get("result") == "limit"
+                   and k.isdigit() and state.get(k) is None]
+        if limited:
+            ids = "、".join(f"#{k}" for k in limited)
+            print(f"\n**{ids} 撞到用量上限，不會自己重派。** {gap}。"
+                  "\n用量重置之後再跑一次 run，或照 docs/factory.md 5.5.5.1 裝 cron，"
+                  "並把 dispatch.poll 改成 cron。")
+        else:
+            print(f"\n提醒：{gap}。要自己跑就照 docs/factory.md 5.5.5.1 裝 cron，並把 dispatch.poll 改成 cron。")
+
+    if action != "run":
+        print("\n這是 plan。要真的派工加 run。")
+    return 0
+
+
+def one_round(factory: Path, conf, action, jobs, state, outcomes, worker):
+    """照標籤派一輪。回這一輪每個工人怎麼結束的。"""
     gaps = None
     repo = None
-    worker = os.environ.get("FAC_WORKER_CMD") or conf["worker"]["command"]
     parallel = max(1, int((conf.get("dispatch") or {}).get("parallel", 1) or 1))
     later = []
+    results = []
 
     for number, label, skill, note in jobs:
         key = str(number)
+        ship = False
+        if label == SHIP_LABEL:
+            # 上線站的觸發是「廠主合併了 PR」，不是標籤（腳手架 #110）。
+            pr = pr_state(factory, number)
+            if pr == "MERGED":
+                skill, note, ship = "fac-ship", "廠主合併了 PR", True
+            elif pr is None:
+                note = f"找不到 task/{number} 的 PR。{note}"
+            elif pr == "CLOSED":
+                note = f"PR 關了但沒有合併。{note}"
         if skill is None:
             print(f"#{number:<5} {label:22} 不派工。{note}")
             # 記下它停在這裡。等廠主處理完回到原本的標籤，簽名就不一樣，會再派一次。
@@ -865,7 +979,7 @@ def main(argv):
                 print(f"#{number:<5} {label:22} 不派工。宣告沒填完：{'、'.join(gaps[:4])}"
                       + ("……" if len(gaps) > 4 else ""))
                 continue
-        sig = signature(label, spec)
+        sig = f"{label}|{MERGED_MARK}" if ship else signature(label, spec)
         if state.get(key) != sig:
             wait = limit_cooldown(conf, outcomes)
             if wait:
@@ -909,33 +1023,108 @@ def main(argv):
         if parallel > 1 and skill in PARALLEL_OK:
             later.append(job)
         else:
-            finish(factory, conf, state, outcomes, job, prefix="")
+            # 撞到用量上限的話，後面每一筆在上面的冷卻檢查就停下來，不用另外 break。
+            results.append(finish(factory, conf, state, outcomes, job, prefix=""))
 
     if later:
         # 實作站各在自己的 worktree，審查站只讀。這兩站並行不互相踩。
         # 分辨與規格不並行：它們在工作目錄裡寫、規格站還要推預設分支。
         print(f"\n並行   {len(later)} 個工人，一次最多 {parallel} 個")
         with ThreadPoolExecutor(max_workers=parallel) as pool:
-            list(pool.map(lambda j: finish(factory, conf, state, outcomes, j,
-                                           prefix=f"#{j[0]} │ "), later))
+            results += list(pool.map(lambda j: finish(factory, conf, state, outcomes, j,
+                                                      prefix=f"#{j[0]} │ "), later))
+    return results
 
-    # 沒有東西會再叫醒派工就說出來。撞到用量上限的那一筆最需要它：
-    # 冷卻只在有人再叫派工時才有用，沒有 cron 就停在那裡直到有人回來看（腳手架 #106）。
-    gap = wakeup_gap(factory, conf)
-    if gap:
-        limited = [k for k, o in outcomes.items() if isinstance(o, dict) and o.get("result") == "limit"
-                   and state.get(k) is None]
-        if limited:
-            ids = "、".join(f"#{k}" for k in limited)
-            print(f"\n**{ids} 撞到用量上限，不會自己重派。** {gap}。"
-                  "\n用量重置之後再跑一次 run，或照 docs/factory.md 5.5.5.1 裝 cron，"
-                  "並把 dispatch.poll 改成 cron。")
-        else:
-            print(f"\n提醒：{gap}。要自己跑就照 docs/factory.md 5.5.5.1 裝 cron，並把 dispatch.poll 改成 cron。")
 
-    if action != "run":
-        print("\n這是 plan。要真的派工加 run。")
-    return 0
+def scheduled(factory: Path, conf, state, outcomes, worker):
+    """監控與外迴圈。不由標籤觸發，由帳本算出來（腳手架 #112）。
+
+    監控站上面沒有人，派工直接起它。外迴圈要廠主點頭，派工不替他起：
+    開一筆 fac-needs-decision 的任務提醒他，一個週期一筆。"""
+    monitor, improve = due(factory, conf, outcomes)
+    if monitor:
+        run_monitor(factory, conf, outcomes, worker)
+    if improve:
+        remind_improve(factory, conf, outcomes)
+
+
+def run_monitor(factory: Path, conf, outcomes, worker):
+    day = today().isoformat()
+    last = outcomes.get(MONITOR_KEY) or {}
+    if last.get("day") == day and last.get("result") != "limit":
+        # 一天只起一次。監控站寫了帳本，明天之前就不到期；沒寫就是它卡住了，要人看，
+        # 不要每五分鐘再起一次。
+        if last.get("result") != "advanced":
+            word = {"failed": "失敗了", "stopped": "沒有寫進帳本"}.get(last.get("result"), last.get("result"))
+            print(f"監控   今天派過，但工人{word}（{last.get('at', '')}）。要人出手。明天再派")
+        return
+    wait = limit_cooldown(conf, outcomes)
+    if wait:
+        print(f"監控   不派工。等用量上限解除，還要約 {wait} 分鐘")
+        return
+    print(f"監控   → fac-monitor")
+    before = ledger_last_day(factory, "量測")
+    code, tail, blocked = run_worker(worker_argv(worker, "fac-monitor", MONITOR_TASK), factory)
+    if any(LIMIT_RE.search(l) for l in tail):
+        result = "limit"
+        print("       撞到用量上限。冷卻之後重派")
+    elif code != 0:
+        result = "failed"
+    elif ledger_last_day(factory, "量測") == before:
+        # 監控站每輪一定記一列量測（fac-monitor 硬規則 5）。沒記就是停下來了。
+        result = "stopped"
+    else:
+        result = "advanced"
+    if result in ("failed", "stopped"):
+        # 監控沒有任務可以貼留言。印出來，並記下來讓 plan 與控制台看得到。
+        print(f"       工人{'失敗了' if result == 'failed' else '沒有寫進帳本'}（結束碼 {code}）。最後的輸出：")
+        for line in tail[-10:]:
+            print(f"       │ {line}")
+    at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    outcomes[MONITOR_KEY] = {"skill": "fac-monitor", "result": result, "exit": code,
+                             "blocked": len(blocked), "at": at, "day": day}
+    save_json(factory, OUTCOME_FILE, outcomes)
+
+
+def remind_improve(factory: Path, conf, outcomes):
+    """外迴圈到期。開一筆任務提醒廠主，不起工人（腳手架 #112）。
+
+    外迴圈的四條硬規則有一條是「沒有廠主點頭不准改」，而 cron 起的工人上面沒有人。
+    提醒貼 fac-needs-decision：派工不派它，控制台把它列在等廠主的那一欄。"""
+    open_ones = subprocess.run(
+        ["gh", "issue", "list", "--state", "open", "--search", f"{IMPROVE_TITLE} in:title",
+         "--json", "number", "--jq", ".[].number"],
+        cwd=factory, capture_output=True, text=True,
+    )
+    if open_ones.returncode == 0 and open_ones.stdout.strip():
+        print(f"外迴圈 提醒還開著：#{open_ones.stdout.split()[0]}。等廠主")
+        return
+    every = (conf.get("dispatch") or {}).get("improve_every_days", 7)
+    names = "\n".join(f"- `{n}`" for n in IMPROVE_SKILLS)
+    body = (f"派工：外迴圈到期了。帳本「帳」那一節的最後一列，或上一次提醒，距今超過 {every} 天。\n\n"
+            "外迴圈要你點頭才改檔案，所以派工不替你起它。在對話裡一份一份跑：\n\n"
+            f"{names}\n\n"
+            "每一份撈訊號、提案，一次最多兩條。沒有值得提的就說沒有。跑完關掉這一筆。\n\n"
+            f"下一次提醒是 {every} 天後，或帳本多一列之後的 {every} 天，取晚的。")
+    tmp = factory / ".factory" / "tmp"
+    tmp.mkdir(parents=True, exist_ok=True)
+    path = tmp / "dispatch-improve.md"
+    path.write_text(body, encoding="utf-8")
+    done = subprocess.run(
+        ["gh", "issue", "create", "--title", IMPROVE_TITLE,
+         "--label", "fac-needs-decision", "--body-file", str(path)],
+        cwd=factory, capture_output=True, text=True,
+    )
+    if done.returncode != 0:
+        print(f"外迴圈 提醒開不了：{done.stderr.strip()}")
+        return
+    url = done.stdout.strip().splitlines()[-1] if done.stdout.strip() else ""
+    print(f"外迴圈 開了提醒 {url}")
+    at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    outcomes[IMPROVE_KEY] = {"skill": "fac-improve-*", "result": "reminded",
+                             "issue": url.rsplit("/", 1)[-1], "at": at,
+                             "day": today().isoformat()}
+    save_json(factory, OUTCOME_FILE, outcomes)
 
 
 if __name__ == "__main__":

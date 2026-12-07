@@ -193,6 +193,8 @@ python3 .factory/dispatch.py run --only <任務編號>
 
 每週跑一次 `fac-improve-*`。撈訊號、提案、等廠主點頭，然後改 skill 並在 `docs/factory-log.md` 加一列。
 
+到期了派工會開一筆「派工提醒：外迴圈到期」的任務，貼 `fac-needs-decision`。派工不替你起它 —— 它要你點頭。在對話裡跑完，關掉那一筆。
+
 硬規則：
 
 1. **一次最多提兩條。** 改五條就分不出哪一條有效。
