@@ -71,6 +71,12 @@ LEDGER = "docs/factory-log.md"
 # 要在隔離的 worktree 裡跑的站。
 NEEDS_WORKTREE = {"fac-implement"}
 
+# 退回的一輪：派工把廠主的留言抄進 worktree 的這個檔案（腳手架 #100）。
+# 寫在 skill 裡叫工人自己讀兩邊的留言，工人照樣只讀一邊。
+REWORK_FILE = ".factory/tmp/rework.md"
+# 這兩種留言之後的，就是廠主這一輪要修的。fac-review 第 5 節與 fac-verify 第 7 節的開頭。
+REWORK_MARKERS = ("## 風險說明 —", "## 證據 —")
+
 # 驗證站要對 PR 的 head commit 錄影，不是對預設分支（fac-verify 3.1）。
 # 它不寫 code，所以 worktree 停在那個 commit 上，不開分支；跑完證據搬回工廠，worktree 整個丟掉。
 VERIFY_TREE = {"fac-verify"}
@@ -513,6 +519,78 @@ def drop_verify_tree(factory: Path, tree: Path):
     git(["worktree", "remove", "--force", str(tree)], factory, check=False)
 
 
+def remote_head(factory: Path, number: int) -> str:
+    """GitHub 上 task/<編號> 的 head commit。沒有那個分支回空字串。"""
+    out = git(["ls-remote", "--heads", "origin", f"task/{number}"], factory, check=False).stdout.split()
+    return out[0] if out else ""
+
+
+def write_rework(factory: Path, tree: Path, number: int):
+    """退回的一輪：把任務與 PR 兩邊、最後一則風險說明或證據之後的留言，抄進 worktree（腳手架 #100）。
+
+    沒有開著的 PR 就不是退回的一輪，回 None。有就回 PR 編號。
+    #70 之後 skill 已經寫了「讀兩個地方的留言」，工人照樣只讀任務那一邊，三站對同一個 commit 白跑。
+    派工抄好放在 worktree 裡，工人不用自己找。"""
+    done = subprocess.run(["gh", "pr", "view", f"task/{number}", "--json", "number,state,comments,reviews"],
+                          cwd=factory, capture_output=True, text=True)
+    if done.returncode != 0:
+        return None
+    pr = json.loads(done.stdout)
+    if pr.get("state") != "OPEN":
+        return None
+    items = []
+    for c in pr.get("comments") or []:
+        items.append((c.get("createdAt", ""), f"PR #{pr['number']}", c.get("body") or ""))
+    for r in pr.get("reviews") or []:
+        if (r.get("body") or "").strip():
+            items.append((r.get("submittedAt", ""), f"PR #{pr['number']} 的 review", r["body"]))
+    issue = subprocess.run(["gh", "issue", "view", str(number), "--json", "comments"],
+                           cwd=factory, capture_output=True, text=True)
+    if issue.returncode == 0:
+        for c in json.loads(issue.stdout).get("comments") or []:
+            items.append((c.get("createdAt", ""), f"任務 #{number}", c.get("body") or ""))
+    items.sort(key=lambda i: i[0])
+    marks = [i for i, (_, _, body) in enumerate(items) if body.lstrip().startswith(REWORK_MARKERS)]
+    after = items[marks[-1] + 1:] if marks else items
+    after = [i for i in after if not i[2].lstrip().startswith("派工：")]
+
+    lines = [f"# 退回的一輪：#{number}，PR #{pr['number']}", "",
+             "派工抄的。這一輪的範圍就是下面這幾則（fac-implement 3.1.1）。", ""]
+    if issue.returncode != 0:
+        lines += ["**讀不到任務那一邊的留言。** 自己跑 `gh issue view` 補讀。", ""]
+    if not marks:
+        lines += ["找不到風險說明或證據留言，下面是兩邊全部的留言。", ""]
+    if not after:
+        lines += ["**最後一則風險說明或證據之後，沒有任何留言。** 照 3.1.1 停下來問，不要換標籤。"]
+    for at, where, body in after:
+        lines += [f"## {at}　{where}", "", body.strip(), ""]
+    path = tree / REWORK_FILE
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    print(f"       退回的一輪。{len(after)} 則留言抄進 {REWORK_FILE}")
+    return pr["number"]
+
+
+def send_back(factory: Path, number: int, pr: int, head: str):
+    """實作站沒有新 commit 就換回 fac-in-pr：派工把任務送去等廠主（腳手架 #100）。
+
+    不送的話審查站與驗證站對同一個 commit 再跑一輪，廠主以為改好了。"""
+    subprocess.run(["gh", "issue", "edit", str(number), "--remove-label", "fac-in-pr",
+                    "--add-label", "fac-needs-decision"], cwd=factory, capture_output=True, text=True)
+    body = (f"派工：這是退回的一輪，但實作站結束時 PR #{pr} 的 head 還是 `{head[:7]}`，"
+            "一個新 commit 都沒有，它卻換回了 `fac-in-pr`。\n\n"
+            "派工把任務換成 `fac-needs-decision`，審查站與驗證站這一輪不跑。\n\n"
+            "| 你的意思 | 怎麼做 |\n|---|---|\n"
+            "| 要改，但工人沒讀到 | 在任務上寫清楚要改什麼，換回 `fac-ready` |\n"
+            "| 其實不用改 | 看原本的證據，合併或關掉 |\n")
+    tmp = factory / ".factory" / "tmp"
+    tmp.mkdir(parents=True, exist_ok=True)
+    path = tmp / f"dispatch-{number}.md"
+    path.write_text(body, encoding="utf-8")
+    subprocess.run(["gh", "issue", "comment", str(number), "--body-file", str(path)],
+                   cwd=factory, capture_output=True, text=True)
+
+
 def drop_worktree(factory: Path, tree: Path):
     """跑完移除。有沒 commit 的改動就留著，不用 --force（#21）。
 
@@ -608,7 +686,7 @@ def signature(label, spec):
 
 def finish(factory: Path, conf, state, outcomes, job, prefix):
     """起一個工人，等它結束，判斷它怎麼結束的。並行時好幾個同時跑，寫檔要上鎖。"""
-    number, skill, sig, argv, cwd, tree = job
+    number, skill, sig, argv, cwd, tree, rework = job
     key = str(number)
     try:
         code, tail, blocked = run_worker(argv, cwd, prefix)
@@ -620,6 +698,7 @@ def finish(factory: Path, conf, state, outcomes, job, prefix):
 
     # 工人怎麼結束的。看結束碼，也看任務有沒有往前（#6、#18）。
     at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    sent_back = False
     if any(LIMIT_RE.search(l) for l in tail):
         # 用量上限發生在任何副作用之前。撤掉簽名，下一輪重派。
         result = "limit"
@@ -629,6 +708,11 @@ def finish(factory: Path, conf, state, outcomes, job, prefix):
         print(f"{prefix}       撞到用量上限。撤掉簽名，冷卻之後重派")
     else:
         now = current_signature(factory, number)
+        if rework and code == 0 and now == "fac-in-pr" and remote_head(factory, number) == rework[1]:
+            print(f"{prefix}       退回的一輪沒有新 commit 就換回 fac-in-pr。送去等廠主")
+            send_back(factory, number, rework[0], rework[1])
+            now = current_signature(factory, number)
+            sent_back = True
         if code != 0:
             result = "failed"
         elif now == sig:
@@ -648,6 +732,8 @@ def finish(factory: Path, conf, state, outcomes, job, prefix):
             with WRITE_LOCK:
                 state[key] = now
                 save_state(factory, state)
+    if sent_back:
+        result = "no-commit"
     with WRITE_LOCK:
         outcomes[key] = {"signature": sig, "skill": skill, "result": result,
                          "exit": code, "blocked": len(blocked), "at": at}
@@ -781,6 +867,7 @@ def main(argv):
         argv = worker_argv(worker, skill, number)
         cwd = factory
         tree = None
+        rework = None
         if skill in NEEDS_WORKTREE:
             tree = make_worktree(factory, conf, number)
             cwd = tree
@@ -788,6 +875,9 @@ def main(argv):
             if not install(factory, tree, conf, skill):
                 drop_worktree(factory, tree)
                 continue
+            pr = write_rework(factory, tree, number)
+            if pr:
+                rework = (pr, remote_head(factory, number))
         elif skill in VERIFY_TREE:
             tree = make_verify_tree(factory, conf, number)
             if tree is None:
@@ -797,7 +887,7 @@ def main(argv):
         # 開 PR、貼評論、部署都有副作用。見 docs/factory.md 5.5.4。
         state[key] = sig
         save_state(factory, state)
-        job = (number, skill, sig, argv, cwd, tree)
+        job = (number, skill, sig, argv, cwd, tree, rework)
         if parallel > 1 and skill in PARALLEL_OK:
             later.append(job)
         else:
