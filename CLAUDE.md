@@ -468,6 +468,13 @@ autopilot 開著、`parallel: 3` 跑了一個上午之後，factory-console 回�
 | head 落後 base，**autopilot 自己 `update-branch`**，一次一筆。證據沿用舊 head 的，只在新 head 是 GitHub 做的合併、第一個 parent 是派工更新過的 head 時成立；留言寫明 | 那不是廠主要判斷的事。原本每一輪都停在同一個地方，從派工的輸出看不出來（#125） |
 | CI 的工人映像**用 buildx 加 GitHub Actions 的快取建**。參數照舊由 `ci.py` 算，`build --github-output` 交給官方的 action | 每次從頭建 96 秒，約佔 CI 六成。快取的權杖留在 action 裡，不進跑 `checks.json` 的那一步（#126） |
 
+同一天，接力派工之後 factory-console 回報的兩筆。
+
+| 決定 | 理由 |
+|---|---|
+| implementing 的規格，簽名**多帶掛了幾筆子任務** | 規格站補開一塊、照規定留在 `fac-needs-spec` 等它，標籤與 `phase` 都沒變，派工判成停下來，換成 `fac-needs-decision`。autopilot 開著時那是一個假的停點（#129） |
+| autopilot 遇到衝突，**規格拆出的一塊退回實作站**：留言寫衝突的檔案、換回 `fac-ready`。其他的照樣停；同一個 head 退回過還衝突也停 | 兄弟塊先合併，後面的幾乎一定衝突，每一次都停下來等人。並行開得越多撞得越多（#130） |
+
 ---
 
 ## 第一座工廠：第 1 站的答案
