@@ -461,12 +461,8 @@ def current_signature(factory: Path, number: int):
     spec = spec_for(factory, number) if DISPATCH.get(label, (None,))[0] == "fac-spec" else None
     sig = signature(label or "（沒有）", spec)
     if spec and spec.get("phase") == "implementing":
-        # 跟派它時同一個記號，才判得出規格站有沒有補開子任務（腳手架 #122）。
-        got = open_children(factory, number)
-        blocks = spec_blocks(factory, number)
-        total = got[1] if got else 0
-        if blocks and total < blocks:
-            sig += f"|開了{total}/{blocks}塊"
+        # 跟派它時同一個記號，才判得出規格站有沒有補開子任務（腳手架 #122、#129）。
+        sig += children_mark(factory, number)[0]
     return sig
 
 
@@ -773,6 +769,24 @@ def spec_blocks(factory: Path, number: int):
     return len(set(BLOCK_RE.findall(tasks.read_text(encoding="utf-8"))))
 
 
+def children_mark(factory: Path, number: int):
+    """implementing 的規格，簽名多帶的記號。回 (記號, open_children 的結果, 塊數)。
+
+    帶掛了幾筆子任務：規格站補一塊、開了子任務，照 6.2 留在 fac-needs-spec 等它，
+    標籤、phase、三道核准都沒變，只有筆數變了。不帶的話派工判成停下來，換成 fac-needs-decision（腳手架 #129）。
+    新的那一筆關了，筆數也跟派它時不一樣，所以會再派規格站回來收尾。
+    掛上的比 tasks.md 的塊數少，再帶「開了 N/M 塊」（腳手架 #122）。
+
+    派它時與它結束時都用這一個，兩邊的記號才比得起來。"""
+    got = open_children(factory, number)
+    blocks = spec_blocks(factory, number)
+    total = got[1] if got else 0
+    mark = f"|子任務{total}筆"
+    if blocks and total < blocks:
+        mark += f"|開了{total}/{blocks}塊"
+    return mark, got, blocks
+
+
 def spec_path_for(factory: Path, number: int):
     """這筆任務的 spec.json 在哪。用 spec.json 裡的 issue 欄位對，不從目錄名猜。"""
     for path in sorted((factory / "specs").glob("*/spec.json")):
@@ -884,11 +898,7 @@ def autopilot_covers(factory: Path, ap, number: int, labels):
     want = set(when.get("labels") or [])
     if want & set(labels):
         return True
-    done = subprocess.run(
-        ["gh", "issue", "view", str(number), "--json", "parent", "--jq", ".parent.number // empty"],
-        cwd=factory, capture_output=True, text=True,
-    )
-    parent = done.stdout.strip() if done.returncode == 0 else ""
+    parent = parent_of(factory, number)
     if not parent:
         return False
     done = subprocess.run(
@@ -898,6 +908,76 @@ def autopilot_covers(factory: Path, ap, number: int, labels):
     if done.returncode != 0:
         return False
     return bool(want & set(json.loads(done.stdout or "[]")))
+
+
+def parent_of(factory: Path, number: int):
+    """掛在哪一筆底下（GitHub 的 sub-issue）。沒有或讀不到回空字串。"""
+    done = subprocess.run(
+        ["gh", "issue", "view", str(number), "--json", "parent", "--jq", ".parent.number // empty"],
+        cwd=factory, capture_output=True, text=True,
+    )
+    return done.stdout.strip() if done.returncode == 0 else ""
+
+
+def conflict_files(factory: Path, base: str, number: int):
+    """PR 跟 base 衝突的檔案。用 git merge-tree 在記憶體裡合一次，不碰主 checkout 的檔案。算不出來回空清單。"""
+    if not base:
+        return []
+    if git(["fetch", "-q", "origin", base, f"task/{number}"], factory, check=False).returncode != 0:
+        return []
+    done = git(["merge-tree", "--write-tree", "--name-only", "--no-messages",
+                f"origin/{base}", f"origin/task/{number}"], factory, check=False)
+    if done.returncode != 1:
+        # 0 是沒有衝突（GitHub 還沒重算），其他是出錯。
+        return []
+    return list(dict.fromkeys(l for l in done.stdout.splitlines()[1:] if l.strip()))
+
+
+def autopilot_conflict(factory: Path, outcomes, held, number: int, d):
+    """PR 跟 base 衝突。規格拆出的兄弟塊，派工自己走回頭的箭頭（腳手架 #130）。回 (結果, 理由)：reworked 或 stop。
+
+    同一個功能的幾塊並行做、碰同一批檔案，先合併一塊，後面的幾乎一定衝突。
+    解衝突是實作站的事，不是要廠主判斷的事。所以派工在任務上寫明哪幾個檔案衝突、換回 fac-ready，
+    下一輪實作站在同一個 PR 上解，審查與驗證照常對新的 head 重跑。關卡不少一個。
+
+    不是兄弟塊的照樣停：衝突的對象不是同一個功能，兩邊誰該讓是廠主的事。
+    同一個 head 退回過一次還衝突，也停 —— 實作站沒解掉，再退回只是繞圈。"""
+    head = d.get("headRefOid") or ""
+    pr = str(d["number"])
+    base = d.get("baseRefName") or ""
+    files = conflict_files(factory, base, number)
+    reason = "PR 有衝突" + (f"：{'、'.join(files[:4])}" + ("……" if len(files) > 4 else "") if files else "")
+    parent = parent_of(factory, number)
+    if not parent:
+        return "stop", f"{reason}。它不是規格拆出的子任務，autopilot 不退回"
+    mine = held.get(str(number)) or {}
+    if head and mine.get("conflict") == head:
+        return "stop", f"{reason}。對 {head[:7]} 退回過一次了，還是衝突"
+    listed = "\n".join(f"- `{f}`" for f in files[:20]) if files else \
+        f"- 派工算不出來。自己把 `{base}` 合進來看"
+    body = (f"## autopilot 退回實作：PR #{pr} 跟 `{base}` 衝突\n\n"
+            f"這一筆是母任務 #{parent} 拆出的一塊。並行的幾塊碰同一批檔案時，先合併的會讓後面的衝突。"
+            "autopilot 開著，所以派工自己走回頭的箭頭，不停下來等廠主（腳手架 #130）。\n\n"
+            f"衝突的檔案：\n\n{listed}\n\n"
+            f"實作站：在同一個 PR 分支上把 `{base}` 合進來，解掉衝突，推上去，換回 `fac-in-pr`。"
+            f"**範圍只有解衝突**：讓這一塊在新的 `{base}` 上照原本的樣子動，同時不弄壞先合併的那一塊。不加別的。\n\n"
+            f"審查站與驗證站會對新的 head 重跑。autopilot 等新的風險說明與證據才合併。\n")
+    tmp = factory / ".factory" / "tmp"
+    tmp.mkdir(parents=True, exist_ok=True)
+    path = tmp / f"autopilot-{number}.md"
+    path.write_text(body, encoding="utf-8")
+    done = subprocess.run(["gh", "issue", "edit", str(number), "--remove-label", SHIP_LABEL,
+                           "--add-label", "fac-ready"], cwd=factory, capture_output=True, text=True)
+    if done.returncode != 0:
+        return "stop", f"{reason}。要退回實作，但換不了標籤：{done.stderr.strip()[-200:]}"
+    subprocess.run(["gh", "issue", "comment", str(number), "--body-file", str(path)],
+                   cwd=factory, capture_output=True, text=True)
+    held.setdefault(str(number), {}).update(
+        {"conflict": head, "reason": None, "at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")})
+    if (held.get(UPDATING_KEY) or {}).get("number") == number:
+        held.pop(UPDATING_KEY)
+    save_json(factory, OUTCOME_FILE, outcomes)
+    return "reworked", reason
 
 
 def autopilot_source(ap):
@@ -979,17 +1059,18 @@ def autopilot_update_branch(factory: Path, outcomes, held, number: int, pr: str,
 
 
 def autopilot_merge(factory: Path, ap, number: int, outcomes=None):
-    """證據貼上了、CI 綠、不在右下角，就替廠主合併。回 (結果, 理由)：merged、wait 或 stop。
+    """證據貼上了、CI 綠、不在右下角，就替廠主合併。回 (結果, 理由)：merged、wait、reworked 或 stop。
 
     右下角（難撤銷 × 大範圍）照樣停：廠主定的，那一格逐行讀 diff 沒有例外。
     風險說明讀不出落在哪一格，當成右下角 —— 跟審查站「判不出來就當難撤銷」同一條。
 
-    head 落後 base 不是要廠主判斷的事。autopilot 自己 update-branch，一次一筆（腳手架 #125）。"""
+    head 落後 base 不是要廠主判斷的事。autopilot 自己 update-branch，一次一筆（腳手架 #125）。
+    跟兄弟塊衝突也不是。派工退回實作站，見 autopilot_conflict（腳手架 #130）。"""
     outcomes = outcomes if outcomes is not None else {}
     held = outcomes.setdefault(AUTOPILOT_KEY, {})
     done = subprocess.run(
         ["gh", "pr", "view", f"task/{number}", "--json",
-         "number,state,isDraft,headRefOid,mergeable,mergeStateStatus,statusCheckRollup,comments"],
+         "number,state,isDraft,headRefOid,baseRefName,mergeable,mergeStateStatus,statusCheckRollup,comments"],
         cwd=factory, capture_output=True, text=True,
     )
     if done.returncode != 0:
@@ -1013,7 +1094,7 @@ def autopilot_merge(factory: Path, ap, number: int, outcomes=None):
     if bad:
         return "stop", f"CI 沒有全綠：{'、'.join(bad[:4])}"
     if d.get("mergeable") == "CONFLICTING":
-        return "stop", "PR 有衝突"
+        return autopilot_conflict(factory, outcomes, held, number, d)
     if d.get("mergeable") != "MERGEABLE":
         return "wait", "GitHub 還在算能不能合併"
     bodies = [c.get("body") or "" for c in d.get("comments") or []]
@@ -1337,6 +1418,8 @@ def one_round(factory: Path, conf, action, jobs, state, outcomes, worker, ap=Non
                         note = "autopilot 合併了 PR"
                     elif verdict == "wait":
                         note = f"autopilot 在等：{why}"
+                    elif verdict == "reworked":
+                        note = f"autopilot 退回實作站：{why}。換成 fac-ready，下一次重排派它"
                     else:
                         note = f"autopilot 停下來：{why}"
                         autopilot_hold(factory, outcomes, number, why)
@@ -1370,16 +1453,14 @@ def one_round(factory: Path, conf, action, jobs, state, outcomes, worker, ap=Non
         if waiting:
             print(f"#{number:<5} {label:22} 不派工。等廠主核准 {waiting}")
             continue
-        missing = ""
+        kids = ""
         if spec and spec.get("phase") == "implementing":
             # 拆完了，子任務在跑。全部關了才叫規格站回來收尾（fac-spec 6.2）。
-            got = open_children(factory, number)
-            blocks = spec_blocks(factory, number)
+            kids, got, blocks = children_mark(factory, number)
             total = got[1] if got else 0
             if blocks and total < blocks:
                 # 開子任務開到一半斷了。只等開出來的那幾筆，少的塊要到全部上線後才發現（腳手架 #122）。
                 # 叫規格站回來補開。它照標題認得開過的那幾塊，不會重開（fac-spec 6）。
-                missing = f"|開了{total}/{blocks}塊"
                 note = f"子任務只開了 {total} 筆，tasks.md 有 {blocks} 塊。叫規格站補開"
             elif got is None:
                 print(f"#{number:<5} {label:22} 不派工。implementing，但讀不到掛在它底下的子任務")
@@ -1404,7 +1485,7 @@ def one_round(factory: Path, conf, action, jobs, state, outcomes, worker, ap=Non
                 print(f"#{number:<5} {label:22} 不派工。宣告沒填完：{'、'.join(gaps[:4])}"
                       + ("……" if len(gaps) > 4 else ""))
                 continue
-        sig = f"{label}|{MERGED_MARK}" if ship else signature(label, spec) + missing
+        sig = f"{label}|{MERGED_MARK}" if ship else signature(label, spec) + kids
         if not synced and skill not in OWN_TREE and state.get(key) != sig:
             print(f"#{number:<5} {label:22} 不派工。主 checkout 跟 GitHub 分岔了，{skill} 會讀到舊檔")
             continue
