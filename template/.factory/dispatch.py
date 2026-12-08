@@ -126,6 +126,12 @@ QUADRANT_RE = re.compile(r"落在哪一格：\s*(好撤銷|難撤銷)\s*[×xX]\s
 RISK_HEAD = "## 風險說明 —"
 EVIDENCE_HEAD = "## 證據 —"
 CI_OK = {"SUCCESS", "NEUTRAL", "SKIPPED"}
+# head 落後 base 時 autopilot 自己 update-branch（腳手架 #125）。一次只更新一筆：
+# 一起更新的話，合併第一筆之後其他的又落後，CI 白跑。另一筆卡住超過這麼久就不等它。
+UPDATING_KEY = "_updating"
+UPDATING_MAX_MINUTES = 60
+# 從 head 往回找審過的 commit，最多走幾步。每一步都是 autopilot 自己 update-branch 出來的合併。
+UPDATE_CHAIN_MAX = 5
 
 # 跑在工廠主 checkout 的站以外的那幾站。它們各有自己的 worktree，不受主 checkout 分岔影響（腳手架 #119）。
 OWN_TREE = {"fac-implement", "fac-verify"}
@@ -912,14 +918,73 @@ def autopilot_preapprove(factory: Path, ap, number: int):
     return True
 
 
+def first_line_has(body: str, sha: str):
+    return bool(body) and sha[:7] in body.splitlines()[0]
+
+
+def reviewed_head(factory: Path, head: str, risk: str, evidence: str, updated):
+    """風險說明與證據對的是哪一個 commit。回完整的 sha，找不到回 None。
+
+    head 本身就是，回 head。不是的話，只認 autopilot 自己 update-branch 出來的那種 commit：
+    GitHub 做的合併（committer 是 web-flow）、兩個 parent、第一個 parent 是 autopilot 記下來更新過的 head。
+    這樣多出來的只有 base 上已經過了關卡的東西，而 CI 對新的 head 照樣要全綠（腳手架 #125）。"""
+    h = head
+    for _ in range(UPDATE_CHAIN_MAX):
+        if first_line_has(risk, h) and first_line_has(evidence, h):
+            return h
+        if not updated.get("from"):
+            return None
+        done = subprocess.run(
+            ["gh", "api", f"repos/{{owner}}/{{repo}}/commits/{h}", "--jq",
+             "{p: [.parents[].sha], c: (.committer.login // \"\")}"],
+            cwd=factory, capture_output=True, text=True,
+        )
+        if done.returncode != 0:
+            return None
+        c = json.loads(done.stdout or "{}")
+        parents = c.get("p") or []
+        if len(parents) != 2 or c.get("c") != "web-flow" or parents[0] not in updated.get("from", []):
+            return None
+        h = parents[0]
+    return None
+
+
+def autopilot_update_branch(factory: Path, outcomes, held, number: int, pr: str, head: str):
+    """head 落後 base：跟上它，下一輪等 CI 對新的 head 跑完再合併。回 (結果, 理由)。
+
+    一次只更新一筆。另一筆還在等 CI 的話先等它合併（腳手架 #125）。"""
+    now = datetime.now(timezone.utc)
+    other = held.get(UPDATING_KEY) or {}
+    if other and other.get("number") != number:
+        started = datetime.strptime(other.get("at", "1970-01-01T00:00:00Z"), "%Y-%m-%dT%H:%M:%SZ") \
+            .replace(tzinfo=timezone.utc)
+        fresh = (now - started).total_seconds() < UPDATING_MAX_MINUTES * 60
+        if fresh and pr_state(factory, other["number"]) == "OPEN":
+            return "wait", f"head 落後 base。#{other['number']} 先跟上、先合併，一次一筆"
+    done = subprocess.run(["gh", "pr", "update-branch", pr], cwd=factory, capture_output=True, text=True)
+    if done.returncode != 0:
+        return "stop", f"head 落後 base，gh pr update-branch 失敗：{done.stderr.strip()[-300:]}"
+    mine = held.setdefault(str(number), {})
+    mine.setdefault("from", [])
+    if head not in mine["from"]:
+        mine["from"].append(head)
+    held[UPDATING_KEY] = {"number": number, "from": head, "at": now.strftime("%Y-%m-%dT%H:%M:%SZ")}
+    save_json(factory, OUTCOME_FILE, outcomes)
+    return "wait", f"head 落後 base。跟上了，等 CI 對新的 head 跑完再合併（證據沿用 {head[:7]} 的）"
+
+
 def autopilot_merge(factory: Path, ap, number: int, outcomes=None):
     """證據貼上了、CI 綠、不在右下角，就替廠主合併。回 (結果, 理由)：merged、wait 或 stop。
 
     右下角（難撤銷 × 大範圍）照樣停：廠主定的，那一格逐行讀 diff 沒有例外。
-    風險說明讀不出落在哪一格，當成右下角 —— 跟審查站「判不出來就當難撤銷」同一條。"""
+    風險說明讀不出落在哪一格，當成右下角 —— 跟審查站「判不出來就當難撤銷」同一條。
+
+    head 落後 base 不是要廠主判斷的事。autopilot 自己 update-branch，一次一筆（腳手架 #125）。"""
+    outcomes = outcomes if outcomes is not None else {}
+    held = outcomes.setdefault(AUTOPILOT_KEY, {})
     done = subprocess.run(
         ["gh", "pr", "view", f"task/{number}", "--json",
-         "number,state,isDraft,headRefOid,mergeable,statusCheckRollup,comments"],
+         "number,state,isDraft,headRefOid,mergeable,mergeStateStatus,statusCheckRollup,comments"],
         cwd=factory, capture_output=True, text=True,
     )
     if done.returncode != 0:
@@ -929,7 +994,8 @@ def autopilot_merge(factory: Path, ap, number: int, outcomes=None):
         return "stop", f"PR 是 {d.get('state')}"
     if d.get("isDraft"):
         return "stop", "PR 還是草稿"
-    head = (d.get("headRefOid") or "")[:7]
+    head_full = d.get("headRefOid") or ""
+    head = head_full[:7]
     checks = d.get("statusCheckRollup") or []
     if not checks:
         return "stop", "PR 上沒有任何 CI。紅的不准上，沒跑的也一樣"
@@ -948,9 +1014,10 @@ def autopilot_merge(factory: Path, ap, number: int, outcomes=None):
     bodies = [c.get("body") or "" for c in d.get("comments") or []]
     risk = next((b for b in reversed(bodies) if b.startswith(RISK_HEAD)), "")
     evidence = next((b for b in reversed(bodies) if b.startswith(EVIDENCE_HEAD)), "")
-    if not risk or head not in risk.splitlines()[0]:
-        return "stop", f"最新的風險說明不是對 head {head} 寫的"
-    if not evidence or head not in evidence.splitlines()[0]:
+    seen = reviewed_head(factory, head_full, risk, evidence, held.get(str(number)) or {})
+    if seen is None:
+        if not first_line_has(risk, head):
+            return "stop", f"最新的風險說明不是對 head {head} 寫的"
         return "stop", f"最新的證據不是對 head {head} 錄的"
     m = QUADRANT_RE.search(risk)
     if not m:
@@ -961,24 +1028,33 @@ def autopilot_merge(factory: Path, ap, number: int, outcomes=None):
     if method not in ("merge", "squash", "rebase"):
         return "stop", f"dispatch.autopilot.merge_method 是 {method}，只認 merge、squash、rebase"
     pr = str(d["number"])
-    held = (outcomes if outcomes is not None else {}).setdefault(AUTOPILOT_KEY, {})
     if (held.get(str(number)) or {}).get("queued") == head:
         return "wait", f"{head} 已經排進 merge queue"
+    if d.get("mergeStateStatus") == "BEHIND":
+        return autopilot_update_branch(factory, outcomes, held, number, pr, head_full)
     done = subprocess.run(["gh", "pr", "merge", pr, f"--{method}"],
                           cwd=factory, capture_output=True, text=True)
     if done.returncode != 0:
+        if "not up to date" in done.stderr:
+            return autopilot_update_branch(factory, outcomes, held, number, pr, head_full)
         return "stop", f"gh pr merge 失敗：{done.stderr.strip()[-300:]}"
     queued = pr_state(factory, number) != "MERGED"
+    if (held.get(UPDATING_KEY) or {}).get("number") == number:
+        held.pop(UPDATING_KEY)
     if queued:
         # 開了 merge queue 的話，gh pr merge 是排進隊列，還沒合併（腳手架 #118）。
         # 記下來，下一輪不再排一次；合併了 pr_state 會是 MERGED，照常派上線站。
-        held[str(number)] = {"queued": head, "at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}
-        save_json(factory, OUTCOME_FILE, outcomes)
+        held.setdefault(str(number), {}).update(
+            {"queued": head, "at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")})
+    save_json(factory, OUTCOME_FILE, outcomes)
     quote, source = autopilot_source(ap)
     cell = f"{m.group(1)} × {m.group(2)}"
+    seen_note = f"對 `{head}` 錄的" if seen == head_full else \
+        (f"對 `{seen[:7]}` 錄的。之後 `{head}` 只多了 autopilot 跟上 base 的合併，"
+         f"那一段沒有人看過證據；CI 對 `{head}` 全綠")
     body = (f"派工：autopilot {'把' if queued else '合併了'} `{head}`{'排進 merge queue' if queued else ''}。\n\n"
             f"| | |\n|---|---|\n| 落在哪一格 | {cell} |\n| CI | 全綠 |\n"
-            f"| 證據 | 對 `{head}` 錄的 |\n| 廠主原話 | {quote} |\n| 出處 | {source} |\n\n"
+            f"| 證據 | {seen_note} |\n| 廠主原話 | {quote} |\n| 出處 | {source} |\n\n"
             "這一筆沒有人在驗證關卡上看過。要停掉 autopilot，把 factory.json 的 dispatch.autopilot.enabled 改成 false。")
     tmp = factory / ".factory" / "tmp"
     tmp.mkdir(parents=True, exist_ok=True)
@@ -1003,7 +1079,11 @@ def autopilot_hold(factory: Path, outcomes, number: int, reason: str):
     path.write_text(f"派工：autopilot 沒有合併這一筆，等你。\n\n理由：{reason}\n", encoding="utf-8")
     subprocess.run(["gh", "issue", "comment", key, "--body-file", str(path)],
                    cwd=factory, capture_output=True, text=True)
-    held[key] = {"reason": reason, "at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}
+    held.setdefault(key, {}).update(
+        {"reason": reason, "at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")})
+    if (held.get(UPDATING_KEY) or {}).get("number") == number:
+        # 停下來的那一筆不再擋著別筆更新分支。
+        held.pop(UPDATING_KEY)
     save_json(factory, OUTCOME_FILE, outcomes)
 
 
