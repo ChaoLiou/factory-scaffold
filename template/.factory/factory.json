@@ -33,7 +33,7 @@
       "confirmed": { "quote": "", "source": "", "at": "" },
       "note": "開了就由派工替廠主過關卡：規格預先核准、證據貼上而 CI 全綠就合併 PR，接著照常上線。when 是 \"all\"（整座工廠）或 {\"labels\": [...]}（任務或它的父任務帶其中一個標籤）。照樣停的：風險說明落在難撤銷 × 大範圍、fac-needs-info、fac-needs-decision、工人失敗或停下來、外迴圈。confirmed.quote 是廠主看過嚴重性之後確認的原話，空的就不生效。見腳手架的 docs/factory.md 5.5.6"
     },
-    "note": "排程不是一個服務。派工看工廠帳本的最後一列，自己算該不該跑監控與外迴圈。parallel 是一輪最多同時起幾個實作站或審查站的工人，其他站一次一個。limit_cooldown_minutes 是撞到用量上限之後幾分鐘內不起任何工人。poll 宣告叫醒派工的是什麼：cron 或 manual。cron 時派工每一輪看 crontab 裡有沒有它，manual 時每一輪結尾提醒 —— 撞到用量上限的那一筆不會自己重派"
+    "note": "排程不是一個服務。派工看工廠帳本的最後一列，自己算該不該跑監控與外迴圈。parallel 是實作、審查、驗證三站同時最多幾個工人；分辨、規格、上線、監控跑在主 checkout，一次一個。一個工人結束派工就重排，空出的位子馬上補。limit_cooldown_minutes 是撞到用量上限之後幾分鐘內不起任何工人。poll 宣告叫醒派工的是什麼：cron 或 manual。cron 時派工每一輪看 crontab 裡有沒有它，manual 時每一輪結尾提醒 —— 撞到用量上限的那一筆不會自己重派"
   },
 
   "browser": {

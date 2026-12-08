@@ -27,7 +27,7 @@ import shutil
 import subprocess
 import sys
 import threading
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -93,11 +93,20 @@ LIMIT_RE = re.compile(r"hit your .{0,40}limit|usage limit|rate limit", re.I)
 # factory.json 的 dispatch.limit_cooldown_minutes 有給就蓋過它。
 LIMIT_COOLDOWN_MINUTES = 15
 
-# 可以並行的站。實作站各在自己的 worktree，審查站只讀。數量看 factory.json 的 dispatch.parallel。
-PARALLEL_OK = {"fac-implement", "fac-review"}
+# 可以並行的站。實作站各在自己的 worktree，審查站只讀，
+# 驗證站有自己的 verify-<n> worktree 與自己的 container，只把證據搬回工廠（腳手架 #128）。
+# 數量看 factory.json 的 dispatch.parallel。其他站跑在主 checkout，一次一個。
+PARALLEL_OK = {"fac-implement", "fac-review", "fac-verify"}
+
+# 接力（腳手架 #128）：一個工人結束就重排，空出的位子馬上補，不等同一批其他工人。
+# 沒有工人結束時，最多隔這麼久也重排一次，看得到廠主在 GitHub 換的標籤。跟 cron 一分鐘一次同一個量。
+REPLAN_SECONDS = 60
+# 一次 run 最多起幾個工人。上限是保險：超過就印出來，剩下的交給下一次被叫醒。
+MAX_STARTS = 50
 
 # 並行時寫 dispatch-state.json、dispatch-outcome.json 與印輸出要排隊。
-WRITE_LOCK = threading.Lock()
+# 可重入：finish 拿著它再呼叫 save_state。
+WRITE_LOCK = threading.RLock()
 
 # 上線站不由標籤觸發：任務停在 fac-evidence，而它的 PR 合併了（腳手架 #110）。
 # 合併就是驗證關卡的點頭，所以那時候派工自己去問 PR，不等任何人換標籤。
@@ -138,10 +147,6 @@ STOPPED_LABEL = "fac-needs-decision"
 ANSWER_FILE = ".factory/tmp/answer-{n}.md"
 # tasks.md 的頂層塊：「- [ ] 1. <Boundary>」。子項目是「1.1」，不算（fac-spec 5）。
 BLOCK_RE = re.compile(r"^- \[[ xX]\] (\d+)\. ", re.M)
-
-# 一次 run 最多跑幾輪。這一輪有任務往前就重排，下一站不用等下一次 cron（腳手架 #113）。
-# 上限是保險：超過就印出來，剩下的交給下一次被叫醒。
-MAX_ROUNDS = 10
 
 # 貼回任務的工人輸出，最多幾行。
 TAIL_LINES = 40
@@ -293,11 +298,7 @@ def load_state(factory: Path):
 
 
 def save_state(factory: Path, state):
-    path = factory / STATE_FILE
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(
-        json.dumps(state, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
-    )
+    save_json(factory, STATE_FILE, state)
 
 
 def load_json(factory: Path, name: str):
@@ -311,11 +312,13 @@ def load_json(factory: Path, name: str):
 
 
 def save_json(factory: Path, name: str, data):
-    path = factory / name
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(
-        json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
-    )
+    # 主迴圈與工人的執行緒都會寫。先複製一份再寫，寫的時候上鎖（腳手架 #128）。
+    with WRITE_LOCK:
+        path = factory / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            json.dumps(dict(data), ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+        )
 
 
 def lock(factory: Path):
@@ -616,15 +619,17 @@ def drop_verify_tree(factory: Path, tree: Path):
     驗證站只寫得進 .factory/evidence/ 與 .factory/tmp/，所以 --force 丟掉的只有暫存與裝好的依賴。"""
     src = tree / EVIDENCE_DIR
     if src.is_dir():
-        dst = factory / EVIDENCE_DIR
-        dst.mkdir(parents=True, exist_ok=True)
-        for item in src.iterdir():
-            target = dst / item.name
-            if target.is_dir():
-                shutil.rmtree(target)
-            elif target.exists():
-                target.unlink()
-            shutil.move(str(item), str(target))
+        # 好幾筆驗證並行時，一次搬一筆（腳手架 #128）。
+        with WRITE_LOCK:
+            dst = factory / EVIDENCE_DIR
+            dst.mkdir(parents=True, exist_ok=True)
+            for item in src.iterdir():
+                target = dst / item.name
+                if target.is_dir():
+                    shutil.rmtree(target)
+                elif target.exists():
+                    target.unlink()
+                shutil.move(str(item), str(target))
     git(["worktree", "remove", "--force", str(tree)], factory, check=False)
 
 
@@ -1222,38 +1227,58 @@ def main(argv):
         print(f"autopilot 開著，範圍：{'整座工廠' if ap.get('when', 'all') == 'all' else '、'.join(ap['when']['labels'])}。"
               "規格預先核准、證據貼上就合併。右下角、要廠主補資訊或決定的照樣停")
 
-    # 一輪裡有任務往前，就重排再跑一輪，下一站不用等下一次 cron（腳手架 #113）。
-    # 只有「往前了」才重排：失敗、停下來的那一筆簽名已經記了，重排也不會再派它；
-    # 撞到用量上限就不重排，冷卻期間再排只會再撞一次。
-    # plan 只看一輪。--only 是廠主點名一站，也只跑一輪。
-    rounds = MAX_ROUNDS if action == "run" and only is None else 1
-    for r in range(rounds):
-        if r:
-            print(f"\n重排   上一輪有任務往前了。第 {r + 1} 輪")
-        synced = sync(factory, pull=(action == "run"))
-        jobs = plan(factory)
-        if only is not None:
-            jobs = [j for j in jobs if j[0] == only]
-            if not jobs:
-                print(f"#{only} 不在派工的清單上：任務關了，或者它沒有派工認得的狀態標籤。")
-                return 1
-        if r == 0 and only is None:
-            for line in due(factory, conf, outcomes):
-                if line:
-                    print(f"排程   {line}")
-        if not jobs:
-            print("沒有開著的任務。")
-            results = []
-        else:
-            results = one_round(factory, conf, action, jobs, state, outcomes, worker, ap, synced)
-        if r == 0 and only is None and action == "run":
-            # 監控與外迴圈只在第一輪排。重排是為了產品產線，不要因為它多跑。
-            scheduled(factory, conf, state, outcomes, worker)
-        if "limit" in results or "advanced" not in results:
-            break
-    else:
-        if rounds > 1:
-            print(f"\n重排   連跑了 {rounds} 輪都還有任務往前。剩下的交給下一次被叫醒")
+    # 接力（腳手架 #128）。以前一輪是一道柵欄：先把主 checkout 上的站一個一個跑完，
+    # 再並行跑一批，等整批結束才重排。先做完的那一筆要陪最慢的那一筆等。
+    # 現在一個工人結束就重排，空出的位子馬上補。還是同一個行程、同一把鎖，狀態檔只有它寫。
+    # plan 只看一次。--only 是廠主點名一站：起那一個工人，等它結束，不重排。
+    pool = ThreadPoolExecutor(max_workers=parallel_of(conf) + 1) if action == "run" else None
+    running = {}
+    results = []
+    starts = 0
+    first = True
+    try:
+        while True:
+            # 主 checkout 上有工人在寫（分辨、規格、上線）就不 pull，不要從它腳下換檔（腳手架 #117）。
+            main_busy = any(job[1] not in PARALLEL_OK for job in running.values())
+            synced = sync(factory, pull=(action == "run" and not main_busy))
+            jobs = plan(factory)
+            if only is not None:
+                jobs = [j for j in jobs if j[0] == only]
+                if not jobs and first:
+                    print(f"#{only} 不在派工的清單上：任務關了，或者它沒有派工認得的狀態標籤。")
+                    return 1
+            if first and only is None:
+                for line in due(factory, conf, outcomes):
+                    if line:
+                        print(f"排程   {line}")
+            busy = {job[0] for job in running.values()}
+            jobs = [j for j in jobs if j[0] not in busy]
+            if not jobs and not running and first:
+                print("沒有開著的任務。")
+            halted = "limit" in results or starts >= MAX_STARTS or (only is not None and not first)
+            if jobs and not halted:
+                starts += one_round(factory, conf, action, jobs, state, outcomes, worker, ap, synced,
+                                    pool=pool, running=running)
+            first = False
+            if not running:
+                break
+            if only is None and not halted:
+                print(f"\n接力   {len(running)} 個工人在跑："
+                      + "、".join(f"#{j[0]} {j[1]}" for j in running.values())
+                      + f"。一個結束就重排，最晚 {REPLAN_SECONDS} 秒重排一次")
+            done, _ = wait(list(running), timeout=REPLAN_SECONDS, return_when=FIRST_COMPLETED)
+            for f in done:
+                running.pop(f)
+                results.append(f.result())
+        if starts >= MAX_STARTS:
+            print(f"\n接力   這一次 run 起了 {starts} 個工人，到上限了。剩下的交給下一次被叫醒")
+    finally:
+        if pool:
+            pool.shutdown(wait=True)
+
+    if only is None and action == "run":
+        # 監控與外迴圈等產品產線的工人都結束了才排：監控站也跑在主 checkout。
+        scheduled(factory, conf, state, outcomes, worker)
 
     # 沒有東西會再叫醒派工就說出來。撞到用量上限的那一筆最需要它：
     # 冷卻只在有人再叫派工時才有用，沒有 cron 就停在那裡直到有人回來看（腳手架 #106）。
@@ -1274,25 +1299,26 @@ def main(argv):
     return 0
 
 
-def one_round(factory: Path, conf, action, jobs, state, outcomes, worker, ap=None, synced=True):
-    """照標籤派一輪。回這一輪每個工人怎麼結束的。
+def parallel_of(conf):
+    return max(1, int((conf.get("dispatch") or {}).get("parallel", 1) or 1))
 
+
+def one_round(factory: Path, conf, action, jobs, state, outcomes, worker, ap=None, synced=True,
+              pool=None, running=None):
+    """照標籤看過一遍，該起的工人丟進 pool，不等它們結束。回起了幾個。
+
+    running 是正在跑的工人（future → job），主迴圈一個結束就再叫這裡一次（腳手架 #128）。
+    能並行的站最多 dispatch.parallel 個；跑在主 checkout 的站一次一個。
     synced 是 False 表示主 checkout 分岔了，跑在主 checkout 的站不派（腳手架 #119）。"""
     gaps = None
-    stale = False
     repo = None
-    parallel = max(1, int((conf.get("dispatch") or {}).get("parallel", 1) or 1))
-    later = []
-    results = []
+    parallel = parallel_of(conf)
+    running = {} if running is None else running
+    started = 0
 
     for number, label, skill, note, labels in jobs:
         key = str(number)
         ship = False
-        if stale and action == "run":
-            # 這一輪剛有工人跑完，可能合併了 PR、推了規格。下一個工人起之前再跟上一次，
-            # 不然主 checkout 上的站讀到一輪開頭的舊檔（腳手架 #117）。
-            synced = sync(factory, pull=True)
-            stale = False
         if label == SHIP_LABEL:
             # 上線站的觸發是「廠主合併了 PR」，不是標籤（腳手架 #110）。
             pr = pr_state(factory, number)
@@ -1391,6 +1417,14 @@ def one_round(factory: Path, conf, action, jobs, state, outcomes, worker, ap=Non
             else:
                 print(f"#{number:<5} {label:22} 已經派過了，跳過。{skill}")
             continue
+        if action == "run":
+            if skill in PARALLEL_OK:
+                if sum(1 for j in running.values() if j[1] in PARALLEL_OK) >= parallel:
+                    print(f"#{number:<5} {label:22} 等位子。並行的 {parallel} 個位子都有工人。{skill}")
+                    continue
+            elif any(j[1] not in PARALLEL_OK for j in running.values()):
+                print(f"#{number:<5} {label:22} 等主 checkout。上一個跑在主 checkout 的工人還沒結束。{skill}")
+                continue
         print(f"#{number:<5} {label:22} → {skill}  {note}")
         if action != "run":
             continue
@@ -1420,21 +1454,11 @@ def one_round(factory: Path, conf, action, jobs, state, outcomes, worker, ap=Non
         state[key] = sig
         save_state(factory, state)
         job = (number, skill, sig, argv, cwd, tree, rework)
-        if parallel > 1 and skill in PARALLEL_OK:
-            later.append(job)
-        else:
-            # 撞到用量上限的話，後面每一筆在上面的冷卻檢查就停下來，不用另外 break。
-            results.append(finish(factory, conf, state, outcomes, job, prefix=""))
-            stale = True
-
-    if later:
-        # 實作站各在自己的 worktree，審查站只讀。這兩站並行不互相踩。
-        # 分辨與規格不並行：它們在工作目錄裡寫、規格站還要推預設分支。
-        print(f"\n並行   {len(later)} 個工人，一次最多 {parallel} 個")
-        with ThreadPoolExecutor(max_workers=parallel) as pool:
-            results += list(pool.map(lambda j: finish(factory, conf, state, outcomes, j,
-                                                      prefix=f"#{j[0]} │ "), later))
-    return results
+        # 撞到用量上限的話，主迴圈不再叫這裡，上面的冷卻檢查也擋得住下一次 run。
+        future = pool.submit(finish, factory, conf, state, outcomes, job, f"#{number} │ ")
+        running[future] = job
+        started += 1
+    return started
 
 
 def scheduled(factory: Path, conf, state, outcomes, worker):
