@@ -21,6 +21,8 @@ CI 機器上什麼都沒裝，映像裡有什麼就是什麼。
 
 用法：
     ci.py build [--claude-version <版本>]   建工人的映像。基底讀 factory.json
+    ci.py build --github-output             不建，把映像名、build context、build args 寫進 $GITHUB_OUTPUT。
+                                            factory-checks.yml 拿它們給 buildx，用 GitHub Actions 的快取建（腳手架 #126）
     ci.py run   [--image]                   跑 checks.json。--image 表示每一條在映像裡跑
 """
 
@@ -69,12 +71,26 @@ def build(argv):
             if shutil.which("claude") else None
         if done and done.returncode == 0:
             version = done.stdout.split()[0]
-    cmd = ["docker", "build", "--build-arg", f"BASE_IMAGE={base}",
-           "--build-arg", f"CLAUDE_VERSION={version}"]
+    args = [f"BASE_IMAGE={base}", f"CLAUDE_VERSION={version}"]
     # 驗證站的瀏覽器跟 factory.json 宣告的同一版。沒宣告就用 Dockerfile 的預設值。
     browser = (json.loads(FACTORY.read_text(encoding="utf-8")).get("browser") or {}).get("version") or ""
     if browser and "{{" not in browser:
-        cmd += ["--build-arg", f"PLAYWRIGHT_VERSION={browser}"]
+        args.append(f"PLAYWRIGHT_VERSION={browser}")
+    if "--github-output" in argv:
+        # 映像只由 .factory/worker/ 與這幾個 build arg 決定，大多數 PR 都沒動到它們。
+        # 每次從頭建要 96 秒，約佔 CI 六成（腳手架 #126）。快取由 buildx 管，這裡只交出參數。
+        # 注意：CI 機器上沒有 claude，CLAUDE_VERSION 是 latest，快取命中時 claude 不會更新。
+        # 合併前檢查不跑 claude，所以不影響。之後的驗證 job 要跑 claude 就傳 --claude-version。
+        out = os.environ.get("GITHUB_OUTPUT")
+        if not out:
+            die("--github-output 只在 GitHub Actions 裡用")
+        with open(out, "a", encoding="utf-8") as f:
+            f.write(f"image={image}\ncontext={WORKER_DIR}\nbuild-args<<FAC_EOF\n" + "\n".join(args) + "\nFAC_EOF\n")
+        print("ci：映像 " + image + "，build args：" + " ".join(args), flush=True)
+        return 0
+    cmd = ["docker", "build"]
+    for a in args:
+        cmd += ["--build-arg", a]
     cmd += ["-t", image, str(WORKER_DIR)]
     print("ci：" + " ".join(cmd), flush=True)
     return subprocess.run(cmd).returncode
