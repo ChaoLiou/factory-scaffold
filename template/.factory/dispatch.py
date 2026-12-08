@@ -118,6 +118,15 @@ IMPROVE_SKILLS = ("fac-improve-triage", "fac-improve-spec", "fac-improve-impleme
                   "fac-improve-review", "fac-improve-verify")
 IMPROVE_TITLE = "派工提醒：外迴圈到期"
 
+# autopilot：廠主看過嚴重性之後，讓派工替他過關卡（腳手架 2026-12-08）。
+# 設定在 factory.json 的 dispatch.autopilot。沒有廠主原話就不生效。
+AUTOPILOT_KEY = "autopilot"
+# 審查站風險說明的第一行（fac-review 第 5 節）。右下角那一格 autopilot 照樣停。
+QUADRANT_RE = re.compile(r"落在哪一格：\s*(好撤銷|難撤銷)\s*[×xX]\s*(小範圍|大範圍)")
+RISK_HEAD = "## 風險說明 —"
+EVIDENCE_HEAD = "## 證據 —"
+CI_OK = {"SUCCESS", "NEUTRAL", "SKIPPED"}
+
 # 一次 run 最多跑幾輪。這一輪有任務往前就重排，下一站不用等下一次 cron（腳手架 #113）。
 # 上限是保險：超過就印出來，剩下的交給下一次被叫醒。
 MAX_ROUNDS = 10
@@ -180,10 +189,11 @@ def plan(factory: Path):
     for issue in issues:
         label = status_label([l["name"] for l in issue["labels"]])
         if label and label.startswith("衝突:"):
-            jobs.append((issue["number"], label, None, "兩個狀態標籤。停下來，不要猜"))
+            jobs.append((issue["number"], label, None, "兩個狀態標籤。停下來，不要猜", []))
             continue
         skill, note = DISPATCH[label]
-        jobs.append((issue["number"], label or "（沒有）", skill, note))
+        jobs.append((issue["number"], label or "（沒有）", skill, note,
+                     [l["name"] for l in issue["labels"]]))
     return jobs
 
 
@@ -708,16 +718,21 @@ def open_children(factory: Path, number: int):
     return [n["number"] for n in nodes if n.get("state") == "OPEN"]
 
 
-def spec_for(factory: Path, number: int):
-    """這筆任務的 spec.json。用 spec.json 裡的 issue 欄位對，不從目錄名猜。"""
+def spec_path_for(factory: Path, number: int):
+    """這筆任務的 spec.json 在哪。用 spec.json 裡的 issue 欄位對，不從目錄名猜。"""
     for path in sorted((factory / "specs").glob("*/spec.json")):
         try:
             d = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             continue
         if d.get("issue") == number:
-            return d
+            return path
     return None
+
+
+def spec_for(factory: Path, number: int):
+    path = spec_path_for(factory, number)
+    return json.loads(path.read_text(encoding="utf-8")) if path else None
 
 
 def spec_waiting(spec):
@@ -744,6 +759,155 @@ def signature(label, spec):
         for s in SPEC_STAGES
     )
     return f"{label}|{spec.get('phase', '')}|{marks}"
+
+
+def autopilot(conf):
+    """回 (設定, 問題)。沒開回 (None, None)。開了但沒有廠主原話，回 (None, 為什麼不生效)。"""
+    a = (conf.get("dispatch") or {}).get("autopilot") or {}
+    if not a.get("enabled"):
+        return None, None
+    quote = ((a.get("confirmed") or {}).get("quote") or "").strip()
+    if not quote:
+        return None, ("dispatch.autopilot 開了，但 confirmed.quote 是空的，所以不生效。"
+                      "要先跟廠主說嚴重性，貼他確認的那一句原話")
+    when = a.get("when", "all")
+    if when != "all" and not (isinstance(when, dict) and when.get("labels")):
+        return None, "dispatch.autopilot.when 要是 \"all\" 或 {\"labels\": [...]}，所以不生效"
+    return a, None
+
+
+def autopilot_covers(factory: Path, ap, number: int, labels):
+    """這筆任務在不在 autopilot 的範圍裡。條件看任務自己的標籤，沒有就看它的父任務 ——
+    規格站拆出的子任務不帶廠主貼在原任務上的標籤。"""
+    if ap is None:
+        return False
+    when = ap.get("when", "all")
+    if when == "all":
+        return True
+    want = set(when.get("labels") or [])
+    if want & set(labels):
+        return True
+    done = subprocess.run(
+        ["gh", "issue", "view", str(number), "--json", "parent", "--jq", ".parent.number // empty"],
+        cwd=factory, capture_output=True, text=True,
+    )
+    parent = done.stdout.strip() if done.returncode == 0 else ""
+    if not parent:
+        return False
+    done = subprocess.run(
+        ["gh", "issue", "view", parent, "--json", "labels", "--jq", "[.labels[].name]"],
+        cwd=factory, capture_output=True, text=True,
+    )
+    if done.returncode != 0:
+        return False
+    return bool(want & set(json.loads(done.stdout or "[]")))
+
+
+def autopilot_source(ap):
+    c = ap.get("confirmed") or {}
+    return c.get("quote", "").strip(), f"factory.json 的 dispatch.autopilot（{c.get('source', '').strip() or '出處沒寫'}）"
+
+
+def autopilot_preapprove(factory: Path, ap, number: int):
+    """規格的三道由 autopilot 預先核准。走 approve-spec.sh，跟廠主自己預先核准同一條路，
+    所以 spec.json 的 preapproved 與任務上的留言一樣都有，只是出處寫 autopilot。"""
+    path = spec_path_for(factory, number)
+    if path is None:
+        return False
+    quote, source = autopilot_source(ap)
+    done = subprocess.run(
+        [str(factory / ".factory" / "approve-spec.sh"), path.parent.name, "all",
+         "--quote", quote, "--source", source],
+        cwd=factory, capture_output=True, text=True,
+    )
+    if done.returncode != 0:
+        print(f"       autopilot 預先核准失敗：{(done.stderr or done.stdout).strip()[-400:]}")
+        return False
+    return True
+
+
+def autopilot_merge(factory: Path, ap, number: int):
+    """證據貼上了、CI 綠、不在右下角，就替廠主合併。回 (結果, 理由)：merged、wait 或 stop。
+
+    右下角（難撤銷 × 大範圍）照樣停：廠主定的，那一格逐行讀 diff 沒有例外。
+    風險說明讀不出落在哪一格，當成右下角 —— 跟審查站「判不出來就當難撤銷」同一條。"""
+    done = subprocess.run(
+        ["gh", "pr", "view", f"task/{number}", "--json",
+         "number,state,isDraft,headRefOid,mergeable,statusCheckRollup,comments"],
+        cwd=factory, capture_output=True, text=True,
+    )
+    if done.returncode != 0:
+        return "stop", "讀不到 PR"
+    d = json.loads(done.stdout)
+    if d.get("state") != "OPEN":
+        return "stop", f"PR 是 {d.get('state')}"
+    if d.get("isDraft"):
+        return "stop", "PR 還是草稿"
+    head = (d.get("headRefOid") or "")[:7]
+    checks = d.get("statusCheckRollup") or []
+    if not checks:
+        return "stop", "PR 上沒有任何 CI。紅的不准上，沒跑的也一樣"
+    for c in checks:
+        if (c.get("status") or "COMPLETED").upper() != "COMPLETED" or \
+                (c.get("state") or "").upper() in ("PENDING", "EXPECTED"):
+            return "wait", "CI 還在跑"
+    bad = [c.get("name") or c.get("context") or "?" for c in checks
+           if (c.get("conclusion") or c.get("state") or "").upper() not in CI_OK]
+    if bad:
+        return "stop", f"CI 沒有全綠：{'、'.join(bad[:4])}"
+    if d.get("mergeable") == "CONFLICTING":
+        return "stop", "PR 有衝突"
+    if d.get("mergeable") != "MERGEABLE":
+        return "wait", "GitHub 還在算能不能合併"
+    bodies = [c.get("body") or "" for c in d.get("comments") or []]
+    risk = next((b for b in reversed(bodies) if b.startswith(RISK_HEAD)), "")
+    evidence = next((b for b in reversed(bodies) if b.startswith(EVIDENCE_HEAD)), "")
+    if not risk or head not in risk.splitlines()[0]:
+        return "stop", f"最新的風險說明不是對 head {head} 寫的"
+    if not evidence or head not in evidence.splitlines()[0]:
+        return "stop", f"最新的證據不是對 head {head} 錄的"
+    m = QUADRANT_RE.search(risk)
+    if not m:
+        return "stop", "風險說明讀不出落在哪一格。判不出來就當右下角"
+    if m.groups() == ("難撤銷", "大範圍"):
+        return "stop", "落在難撤銷 × 大範圍。這一格要你逐行讀 diff，autopilot 不合併"
+    method = ap.get("merge_method", "merge")
+    if method not in ("merge", "squash", "rebase"):
+        return "stop", f"dispatch.autopilot.merge_method 是 {method}，只認 merge、squash、rebase"
+    pr = str(d["number"])
+    done = subprocess.run(["gh", "pr", "merge", pr, f"--{method}"],
+                          cwd=factory, capture_output=True, text=True)
+    if done.returncode != 0:
+        return "stop", f"gh pr merge 失敗：{done.stderr.strip()[-300:]}"
+    quote, source = autopilot_source(ap)
+    cell = f"{m.group(1)} × {m.group(2)}"
+    body = (f"派工：autopilot 合併了 `{head}`。\n\n"
+            f"| | |\n|---|---|\n| 落在哪一格 | {cell} |\n| CI | 全綠 |\n"
+            f"| 證據 | 對 `{head}` 錄的 |\n| 廠主原話 | {quote} |\n| 出處 | {source} |\n\n"
+            "這一筆沒有人在驗證關卡上看過。要停掉 autopilot，把 factory.json 的 dispatch.autopilot.enabled 改成 false。")
+    tmp = factory / ".factory" / "tmp"
+    tmp.mkdir(parents=True, exist_ok=True)
+    path = tmp / f"autopilot-{number}.md"
+    path.write_text(body, encoding="utf-8")
+    subprocess.run(["gh", "pr", "comment", pr, "--body-file", str(path)],
+                   cwd=factory, capture_output=True, text=True)
+    return "merged", cell
+
+
+def autopilot_hold(factory: Path, outcomes, number: int, reason: str):
+    """autopilot 停下來，在任務上說一次為什麼。同一個理由不重貼 —— cron 每五分鐘看一次。"""
+    held = outcomes.setdefault(AUTOPILOT_KEY, {})
+    key = str(number)
+    if (held.get(key) or {}).get("reason") == reason:
+        return
+    tmp = factory / ".factory" / "tmp"
+    tmp.mkdir(parents=True, exist_ok=True)
+    path = tmp / f"autopilot-{number}.md"
+    path.write_text(f"派工：autopilot 沒有合併這一筆，等你。\n\n理由：{reason}\n", encoding="utf-8")
+    subprocess.run(["gh", "issue", "comment", key, "--body-file", str(path)],
+                   cwd=factory, capture_output=True, text=True)
+    held[key] = {"reason": reason, "at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}
+    save_json(factory, OUTCOME_FILE, outcomes)
 
 
 def finish(factory: Path, conf, state, outcomes, job, prefix):
@@ -872,6 +1036,12 @@ def main(argv):
     state = load_state(factory)
     outcomes = load_json(factory, OUTCOME_FILE)
     worker = os.environ.get("FAC_WORKER_CMD") or conf["worker"]["command"]
+    ap, ap_problem = autopilot(conf)
+    if ap_problem:
+        print(f"autopilot {ap_problem}")
+    elif ap:
+        print(f"autopilot 開著，範圍：{'整座工廠' if ap.get('when', 'all') == 'all' else '、'.join(ap['when']['labels'])}。"
+              "規格預先核准、證據貼上就合併。右下角、要廠主補資訊或決定的照樣停")
 
     # 一輪裡有任務往前，就重排再跑一輪，下一站不用等下一次 cron（腳手架 #113）。
     # 只有「往前了」才重排：失敗、停下來的那一筆簽名已經記了，重排也不會再派它；
@@ -896,7 +1066,7 @@ def main(argv):
             print("沒有開著的任務。")
             results = []
         else:
-            results = one_round(factory, conf, action, jobs, state, outcomes, worker)
+            results = one_round(factory, conf, action, jobs, state, outcomes, worker, ap)
         if r == 0 and only is None and action == "run":
             # 監控與外迴圈只在第一輪排。重排是為了產品產線，不要因為它多跑。
             scheduled(factory, conf, state, outcomes, worker)
@@ -925,7 +1095,7 @@ def main(argv):
     return 0
 
 
-def one_round(factory: Path, conf, action, jobs, state, outcomes, worker):
+def one_round(factory: Path, conf, action, jobs, state, outcomes, worker, ap=None):
     """照標籤派一輪。回這一輪每個工人怎麼結束的。"""
     gaps = None
     repo = None
@@ -933,14 +1103,29 @@ def one_round(factory: Path, conf, action, jobs, state, outcomes, worker):
     later = []
     results = []
 
-    for number, label, skill, note in jobs:
+    for number, label, skill, note, labels in jobs:
         key = str(number)
         ship = False
         if label == SHIP_LABEL:
             # 上線站的觸發是「廠主合併了 PR」，不是標籤（腳手架 #110）。
             pr = pr_state(factory, number)
+            if pr == "OPEN" and autopilot_covers(factory, ap, number, labels):
+                if action != "run":
+                    note = f"autopilot 會看能不能合併。{note}"
+                else:
+                    verdict, why = autopilot_merge(factory, ap, number)
+                    if verdict == "merged":
+                        print(f"#{number:<5} {label:22} autopilot 合併了 PR（{why}）")
+                        pr = "MERGED"
+                        note = "autopilot 合併了 PR"
+                    elif verdict == "wait":
+                        note = f"autopilot 在等：{why}"
+                    else:
+                        note = f"autopilot 停下來：{why}"
+                        autopilot_hold(factory, outcomes, number, why)
             if pr == "MERGED":
-                skill, note, ship = "fac-ship", "廠主合併了 PR", True
+                skill, ship = "fac-ship", True
+                note = note if note.startswith("autopilot") else "廠主合併了 PR"
             elif pr is None:
                 note = f"找不到 task/{number} 的 PR。{note}"
             elif pr == "CLOSED":
@@ -954,6 +1139,13 @@ def one_round(factory: Path, conf, action, jobs, state, outcomes, worker):
             continue
         spec = spec_for(factory, number) if skill == "fac-spec" else None
         waiting = spec_waiting(spec) if spec else None
+        if waiting and action == "run" and not spec.get("preapproved") \
+                and autopilot_covers(factory, ap, number, labels):
+            # 規格關卡由 autopilot 預先核准。之後規格站三道一路寫完（fac-spec 6）。
+            print(f"#{number:<5} {label:22} autopilot 預先核准 {waiting} 與後面的每一道")
+            if autopilot_preapprove(factory, ap, number):
+                spec = spec_for(factory, number)
+                waiting = spec_waiting(spec) if spec else None
         if waiting:
             print(f"#{number:<5} {label:22} 不派工。等廠主核准 {waiting}")
             continue

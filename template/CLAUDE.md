@@ -106,6 +106,16 @@ python3 .factory/dispatch.py run --only <任務編號>
 
 規格站之後三道一路寫完，不再停。要撤回就刪掉 `spec.json` 的 `preapproved`。
 
+### 廠主要一路跑完：autopilot
+
+廠主說「不要核准，一路跑完」，**先跟他說嚴重性，不要直接改**：
+
+> 開了之後規格三道與驗證關卡上都沒有人。規格寫錯、審查標出的風險、證據的缺口都會直接合併並上線。上線站不回滾，壞了要你自己回滾。照樣停的只有：落在難撤銷 × 大範圍、要你補資訊或決定、工人失敗。確定嗎？要整座工廠，還是只對帶某個標籤的任務？
+
+他確認了，改 `.factory/factory.json` 的 `dispatch.autopilot`：`enabled` 設成 `true`，`when` 照他說的範圍，`confirmed` 填他確認的原話、出處與時間。原話照實貼，一個字都不改。沒有原話派工不讓它生效。
+
+要停就把 `enabled` 改回 `false`。見腳手架的 `docs/factory.md` 5.5.6。
+
 ### 廠主要改工廠自己的零件
 
 `factory.json`、`run-worker.sh`、`.factory/worker/` 底下，決定工人怎麼被起、能做什麼、動作怎麼記。分辨站會先在任務上寫出嚴重性，貼 `fac-needs-decision`。廠主確認了，任務送回 `fac-triage`，之後實作站照任務一路做完。見 `fac-triage` 3.4.2。
