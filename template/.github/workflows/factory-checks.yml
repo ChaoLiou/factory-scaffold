@@ -10,6 +10,10 @@ name: factory-checks
 
 on:
   pull_request:
+  # 開了 merge queue 的話，required check 在隊列裡只對 merge_group 回報。
+  # 少了它，排進隊列的 PR 永遠等不到 factory-checks，卡在隊列裡（腳手架 #118）。
+  # job 不用改：隊列給的是合在一起的那個 commit，照常跑 checks.json。
+  merge_group:
   # 規格站的 push-spec.sh、控制台的核准與監控站的 push-log.sh 直接推預設分支，不走 PR（腳手架 #41、#59）。
   # 推上去之後在預設分支上補跑一次，「預設分支一定過了 CI」才重新成立 —— 事後成立，紅了看得到。
   # 只看這兩處：其他的改動走 PR，已經跑過了。

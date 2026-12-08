@@ -101,13 +101,24 @@ if bad:
 PY
 }
 
-spec_git_commit_push() {
-  local msg=$1 allowed=${2:-} outside bad out bypassed unknown rule
-  git add -A -- "$dir"
+# push 失敗時不留一個沒推上去的 commit 在主 checkout（腳手架 #119）。
+# 留著的話本機預設分支跟 GitHub 分岔，pull --ff-only 從此失敗，主 checkout 上的站整晚讀舊檔。
+# 改動存成 patch，commit 撤掉，這個目錄回到 origin 那一版。只動這個目錄，別的檔案不碰。
+spec_git_unwind() {
+  local patch
+  mkdir -p .factory/tmp
+  patch=".factory/tmp/${SPEC_GIT_NAME:-spec-git}-unpushed-$(date -u +%Y%m%d-%H%M%S).patch"
+  git format-patch --quiet --stdout "origin/$branch..HEAD" > "$patch" 2>/dev/null || true
+  git reset --quiet --soft "origin/$branch"
+  git restore --quiet --staged --worktree --source="origin/$branch" -- "$dir" 2>/dev/null \
+    || git rm -r --quiet --cached -- "$dir" 2>/dev/null || true
+  [[ -d $dir ]] && git clean -fdq -- "$dir" 2>/dev/null || true
+  echo "$patch"
+}
 
-  # 帶路徑的 commit 只收這個目錄。暫存區裡別的東西不會跟著進去。
-  git commit --quiet -m "$msg" -- "$dir"
-
+# rebase 到 origin、看檔案清單、看核准。push 之前跑一次，push 被拒、重新 fetch 之後再跑一次。
+spec_git_ready() {
+  local allowed=$1 outside bad
   if ! git merge-base --is-ancestor "origin/$branch" HEAD; then
     # 有人在 GitHub 上先動了，例如控制台的核准。rebase 上去，保持線性歷史。
     git -c rebase.autoStash=true rebase --quiet "origin/$branch" || {
@@ -136,11 +147,29 @@ spec_git_commit_push() {
       spec_git_fail "核准以外的地方不對（$bad），沒推。停下來"
     }
   fi
+}
 
-  out=$(git push --porcelain origin "HEAD:$branch" 2>&1) || {
-    echo "$out" >&2
-    spec_git_fail "push 失敗。$dir 的 commit 留在本機，沒推上去。停下來回報"
-  }
+spec_git_commit_push() {
+  local msg=$1 allowed=${2:-} out bypassed unknown rule try=1 patch
+  git add -A -- "$dir"
+
+  # 帶路徑的 commit 只收這個目錄。暫存區裡別的東西不會跟著進去。
+  git commit --quiet -m "$msg" -- "$dir"
+
+  spec_git_ready "$allowed"
+
+  # 被拒多半是同一刻有 PR 合併進預設分支（代合併、merge queue）。跟上再推，最多三次。
+  until out=$(git push --porcelain origin "HEAD:$branch" 2>&1); do
+    if [[ $try -ge 3 ]] || ! grep -qiE 'non-fast-forward|fetch first|rejected' <<< "$out"; then
+      echo "$out" >&2
+      patch=$(spec_git_unwind)
+      spec_git_fail "push 失敗（試了 $try 次）。沒有留 commit 在本機：改動存在 $patch，$dir 回到 origin 那一版。停下來回報"
+    fi
+    try=$((try + 1))
+    echo "${SPEC_GIT_NAME:-spec-git}：push 被拒，跟上 origin/$branch 再試（第 $try 次）" >&2
+    git fetch --quiet origin "$branch"
+    spec_git_ready "$allowed"
+  done
   echo "${SPEC_GIT_NAME:-spec-git}：$(git log -1 --format='%h %s') → origin/$branch"
 
   # GitHub 在繞過規則時回「Bypassed rule violations」，後面一條規則一行「- ...」。
