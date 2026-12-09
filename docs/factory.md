@@ -1042,10 +1042,13 @@ GitHub 的 merge queue 解這件事，但兩個前提：
 | 步驟 | 做什麼 | 為什麼 |
 |---|---|---|
 | 1 | 對預設分支建一份 ruleset，規則有 `merge_queue` 與 `required_status_checks`（`factory-checks`） | queue 只能用 ruleset 開，舊式分支保護開不了 |
+| 1a | `merge_queue` 的合併方式設 **`SQUASH`**，`factory.json` 的 `dispatch.autopilot.merge_method` 也改成 `squash` | 舊式保護開了 `required_linear_history`。`MERGE` 產生合併 commit，隊列繞不過，每一筆都以 `branch_protection_failure` 被踢出來。以前的合併 commit 是廠主的管理員身分繞過的（factory-console #533） |
 | 2 | 拿掉舊式保護的 `strict`：`gh api -X PATCH repos/{owner}/{repo}/branches/<預設分支>/protection/required_status_checks -F strict=false` | 隊列自己把 PR 跟 base 合在一起跑 CI。留著 `strict` 的話，PR 還是要先跟上才排得進去 |
 | 3 | 確認派工看得到：`gh api repos/{owner}/{repo}/rules/branches/<預設分支> --jq '.[].type'` 印得出 `merge_queue` | 派工靠這一行判斷要不要自己跟上 base |
 
 舊式保護的其他設定留著。ruleset 與舊式保護同時生效，兩邊取嚴的。
+
+repo 搬過家的話，`gh api` 的 `{owner}/{repo}` 會解成舊的路徑。`GET` 跟得過去，`PUT` 與 `PATCH` 只拿到 307。改設定時寫新的路徑。
 
 **派工怎麼用它**，見 5.5.6。
 

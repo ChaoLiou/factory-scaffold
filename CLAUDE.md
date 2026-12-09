@@ -490,11 +490,13 @@ factory-console 回報的四筆。
 
 ### 2026-12-10 補
 
-factory-console 回報的一筆。
+factory-console 回報的一筆，與升級時實測撞到的兩筆。
 
 | 決定 | 理由 |
 |---|---|
 | **autopilot 認得 merge queue**：預設分支的 ruleset 有 `merge_queue` 就送進隊列，不自己 update-branch。在隊列裡就等，被退回就停 | 一筆一筆跟上的話 N 筆是 N 輪 CI，`parallel` 調高之後證據比合併快。風險說明與證據對送進去的 head，不對 merge group 的 commit。開 queue 由廠主在 GitHub 設，步驟見 `docs/factory.md` 5.5.5.10（#157） |
+| 送進隊列用 GraphQL 的 **`enqueuePullRequest`**，不用 `gh pr merge` | 有 queue 的 repo `gh pr merge` 一律走 auto-merge，repo 沒開 auto-merge 就被拒（factory-console #533 實測） |
+| 隊列的合併方式定 **`SQUASH`**，`autopilot.merge_method` 跟著改 | `required_linear_history` 擋合併 commit，隊列繞不過，每一筆都被踢出來。保留線性歷史是因為回滾要一步退回。廠主 2026-12-10 選的 |
 
 ---
 
