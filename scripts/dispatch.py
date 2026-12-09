@@ -57,6 +57,10 @@ KIND_LABELS = {"fac-kind-bug", "fac-kind-feature", "fac-kind-copy", "fac-kind-ch
 STATE_FILE = ".factory/dispatch-state.json"
 # 工人結束之後怎麼了。跟簽名分開放：控制台讀 dispatch-state.json，那一份的格式不動。
 OUTCOME_FILE = ".factory/dispatch-outcome.json"
+# 這一輪派出去、還沒結束的工人，各自什麼時候開始（腳手架 #145）。
+# 派工決定派那一筆就記，在準備 worktree、裝依賴之前；工人結束就拿掉，開始時間抄進 dispatch-outcome.json。
+# 下游要算「已經跑了多久」讀這一份，不要讀 Docker 的容器時間，也不要讀貼標籤的時間。
+RUNNING_FILE = ".factory/dispatch-running.json"
 # 同一時間只准一輪派工。cron 與廠主手動跑撞在一起，同一筆會被派兩次。
 LOCK_FILE = ".factory/dispatch-run.lock"
 CONTRACT_FILE = ".factory/contract.json"
@@ -328,6 +332,29 @@ def save_json(factory: Path, name: str, data):
         path.write_text(
             json.dumps(dict(data), ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
         )
+
+
+def now_utc():
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def mark_started(factory: Path, key: str, skill: str, sig=None):
+    """派工決定派這一筆：記下開始時間（腳手架 #145）。回那個時間。"""
+    started = now_utc()
+    with WRITE_LOCK:
+        running = load_json(factory, RUNNING_FILE)
+        running[key] = {"skill": skill, "signature": sig, "started": started}
+        save_json(factory, RUNNING_FILE, running)
+    return started
+
+
+def mark_done(factory: Path, key: str):
+    """這一筆不跑了（結束、或準備失敗沒起來）：拿掉，回它的開始時間。"""
+    with WRITE_LOCK:
+        running = load_json(factory, RUNNING_FILE)
+        rec = running.pop(key, None) or {}
+        save_json(factory, RUNNING_FILE, running)
+    return rec.get("started")
 
 
 def lock(factory: Path):
@@ -1283,7 +1310,8 @@ def finish(factory: Path, conf, state, outcomes, job, prefix):
             drop_worktree(factory, tree)
 
     # 工人怎麼結束的。看結束碼，也看任務有沒有往前（#6、#18）。
-    at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    at = now_utc()
+    started = mark_done(factory, key)
     sent_back = False
     if any(LIMIT_RE.search(l) for l in tail):
         # 用量上限發生在任何副作用之前。撤掉簽名，下一輪重派。
@@ -1330,7 +1358,7 @@ def finish(factory: Path, conf, state, outcomes, job, prefix):
         collect_feedback(factory, skill, number, result, code, tail, blocked)
     with WRITE_LOCK:
         outcomes[key] = {"signature": sig, "skill": skill, "result": result,
-                         "exit": code, "blocked": len(blocked), "at": at}
+                         "exit": code, "blocked": len(blocked), "started": started, "at": at}
         save_json(factory, OUTCOME_FILE, outcomes)
     return result
 
@@ -1400,6 +1428,8 @@ def main(argv):
         if held is None:
             print("另一輪派工正在跑。這一輪不做事。")
             return 0
+        # 同一時間只有拿到鎖的這一輪會起工人。上一輪若被砍掉，它留下的紀錄已經沒有工人在跑。
+        save_json(factory, RUNNING_FILE, {})
 
     state = load_state(factory)
     outcomes = load_json(factory, OUTCOME_FILE)
@@ -1613,6 +1643,8 @@ def one_round(factory: Path, conf, action, jobs, state, outcomes, worker, ap=Non
         if action != "run":
             continue
         argv = worker_argv(worker, skill, number)
+        # 開始時間從派工決定派這一筆算起，包含準備 worktree 與裝依賴（腳手架 #145）。
+        mark_started(factory, key, skill, sig)
         cwd = factory
         tree = None
         rework = None
@@ -1622,6 +1654,7 @@ def one_round(factory: Path, conf, action, jobs, state, outcomes, worker, ap=Non
             print(f"       worktree {tree}")
             if not install(factory, tree, conf, skill):
                 drop_worktree(factory, tree)
+                mark_done(factory, key)
                 continue
             pr = write_rework(factory, tree, number)
             if pr:
@@ -1629,6 +1662,7 @@ def one_round(factory: Path, conf, action, jobs, state, outcomes, worker, ap=Non
         elif skill in VERIFY_TREE:
             tree = make_verify_tree(factory, conf, number)
             if tree is None:
+                mark_done(factory, key)
                 continue
             cwd = tree
         if (outcomes.get(key) or {}).get("result") == "stopped":
@@ -1673,7 +1707,11 @@ def run_monitor(factory: Path, conf, outcomes, worker):
         return
     print(f"監控   → fac-monitor")
     before = ledger_last_day(factory, "量測")
-    code, tail, blocked = run_worker(worker_argv(worker, "fac-monitor", MONITOR_TASK), factory)
+    mark_started(factory, MONITOR_KEY, "fac-monitor")
+    try:
+        code, tail, blocked = run_worker(worker_argv(worker, "fac-monitor", MONITOR_TASK), factory)
+    finally:
+        started = mark_done(factory, MONITOR_KEY)
     if any(LIMIT_RE.search(l) for l in tail):
         result = "limit"
         print("       撞到用量上限。冷卻之後重派")
@@ -1693,7 +1731,7 @@ def run_monitor(factory: Path, conf, outcomes, worker):
         collect_feedback(factory, "fac-monitor", None, result, code, tail, blocked)
     at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     outcomes[MONITOR_KEY] = {"skill": "fac-monitor", "result": result, "exit": code,
-                             "blocked": len(blocked), "at": at, "day": day}
+                             "blocked": len(blocked), "started": started, "at": at, "day": day}
     save_json(factory, OUTCOME_FILE, outcomes)
 
 
