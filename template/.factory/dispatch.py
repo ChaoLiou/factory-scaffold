@@ -44,10 +44,10 @@ DISPATCH = {
     "fac-in-pr": ("fac-review", "跑在乾淨 session"),
     "fac-review-clean": ("fac-verify", ""),
     "fac-review-flagged": ("fac-verify", ""),
-    "fac-needs-info": (None, "等廠主補資訊"),
-    "fac-needs-decision": (None, "等廠主決定"),
-    "fac-evidence": (None, "等廠主看證據，然後合併或退回"),
-    "fac-wont-do": (None, "等廠主關掉任務"),
+    "fac-needs-info": (None, "待補充"),
+    "fac-needs-decision": (None, "待裁決"),
+    "fac-evidence": (None, "待核准：看證據，然後合併或退回"),
+    "fac-wont-do": (None, "待決定：不處理，等廠主關掉任務"),
 }
 
 # 不由標籤觸發的三個。
@@ -695,7 +695,7 @@ def write_rework(factory: Path, tree: Path, number: int):
 
 
 def send_back(factory: Path, number: int, pr: int, head: str):
-    """實作站沒有新 commit 就換回 fac-in-pr：派工把任務送去等廠主（腳手架 #100）。
+    """實作站沒有新 commit 就換回 fac-in-pr：派工把任務送到待決定（腳手架 #100）。
 
     不送的話審查站與驗證站對同一個 commit 再跑一輪，廠主以為改好了。"""
     subprocess.run(["gh", "issue", "edit", str(number), "--remove-label", "fac-in-pr",
@@ -872,7 +872,7 @@ def write_answers(factory: Path, cwd: Path, number: int):
 def to_decision(factory: Path, number: int, sig: str):
     """工人停下來：把任務換到 fac-needs-decision（腳手架 #116）。回原本的標籤，換不了回 None。
 
-    不換的話任務以原站的樣子卡著，控制台數不到它在等廠主；廠主回答了，簽名也沒變，不會再派。"""
+    不換的話任務以原站的樣子卡著，控制台不把它算進待決定；廠主回答了，簽名也沒變，不會再派。"""
     label = sig.split("|")[0]
     args = ["issue", "edit", str(number), "--add-label", STOPPED_LABEL]
     if label.startswith("fac-") and label != STOPPED_LABEL:
@@ -1299,7 +1299,7 @@ def finish(factory: Path, conf, state, outcomes, job, prefix):
     else:
         now = current_signature(factory, number)
         if rework and code == 0 and now == "fac-in-pr" and remote_head(factory, number) == rework[1]:
-            print(f"{prefix}       退回的一輪沒有新 commit 就換回 fac-in-pr。送去等廠主")
+            print(f"{prefix}       退回的一輪沒有新 commit 就換回 fac-in-pr。送到待決定")
             send_back(factory, number, rework[0], rework[1])
             now = current_signature(factory, number)
             sent_back = True
@@ -1413,7 +1413,7 @@ def main(argv):
         print(f"autopilot {ap_problem}")
     elif ap:
         print(f"autopilot 開著，範圍：{'整座工廠' if ap.get('when', 'all') == 'all' else '、'.join(ap['when']['labels'])}。"
-              "規格預先核准、證據貼上就合併。右下角、要廠主補資訊或決定的照樣停")
+              "規格預先核准、證據貼上就合併。右下角、待補充、待裁決的照樣停")
 
     # 接力（腳手架 #128）。以前一輪是一道柵欄：先把主 checkout 上的站一個一個跑完，
     # 再並行跑一批，等整批結束才重排。先做完的那一筆要陪最慢的那一筆等。
@@ -1544,7 +1544,7 @@ def one_round(factory: Path, conf, action, jobs, state, outcomes, worker, ap=Non
         waiting = spec_waiting(spec) if spec else None
         if waiting and spec.get("hold") and ap:
             # 規格站要廠主逐條答的那一道（例如偏離原稿，fac-spec 3.4.1）。autopilot 不替他答（腳手架 #120）。
-            print(f"#{number:<5} {label:22} 不派工。等廠主核准 {waiting}：{spec['hold']}。autopilot 不替你答")
+            print(f"#{number:<5} {label:22} 不派工。待核准 {waiting}：{spec['hold']}。autopilot 不替你答")
             continue
         if waiting and action == "run" and not spec.get("preapproved") \
                 and autopilot_covers(factory, ap, number, labels):
@@ -1554,7 +1554,7 @@ def one_round(factory: Path, conf, action, jobs, state, outcomes, worker, ap=Non
                 spec = spec_for(factory, number)
                 waiting = spec_waiting(spec) if spec else None
         if waiting:
-            print(f"#{number:<5} {label:22} 不派工。等廠主核准 {waiting}")
+            print(f"#{number:<5} {label:22} 不派工。待核准 {waiting}")
             continue
         kids = ""
         if spec and spec.get("phase") == "implementing":
@@ -1705,14 +1705,14 @@ def remind_improve(factory: Path, conf, outcomes):
     """外迴圈到期。開一筆任務提醒廠主，不起工人（腳手架 #112）。
 
     外迴圈的四條硬規則有一條是「沒有廠主點頭不准改」，而 cron 起的工人上面沒有人。
-    提醒貼 fac-needs-decision：派工不派它，控制台把它列在等廠主的那一欄。"""
+    提醒貼 fac-needs-decision：派工不派它，控制台把它列在待決定。"""
     open_ones = subprocess.run(
         ["gh", "issue", "list", "--state", "open", "--search", f"{IMPROVE_TITLE} in:title",
          "--json", "number", "--jq", ".[].number"],
         cwd=factory, capture_output=True, text=True,
     )
     if open_ones.returncode == 0 and open_ones.stdout.strip():
-        print(f"外迴圈 提醒還開著：#{open_ones.stdout.split()[0]}。等廠主")
+        print(f"外迴圈 提醒還開著：#{open_ones.stdout.split()[0]}。待決定")
         return
     every = (conf.get("dispatch") or {}).get("improve_every_days", 7)
     names = "\n".join(f"- `{n}`" for n in IMPROVE_SKILLS)
