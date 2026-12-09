@@ -22,6 +22,7 @@ description: 實作站。在隔離的 worktree 裡寫 code，開一個 PR，在�
 | `docs/tech-spec.md` | 架構規則與目前的形狀 |
 | `.factory/security.md` 第 3 節 | **碰資料之前。五條架構規則** |
 | `SPEC.md` 的不變量 | 不可以弄壞的那些性質 |
+| `.factory/contract.json` 的 `design.system` 那一份 | **改到畫面才讀。** 元件內的排版、各種資料怎麼呈現。規格的方案寫了不照做的地方，照方案 |
 
 ## 1. 邊界
 
