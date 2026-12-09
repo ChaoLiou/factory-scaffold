@@ -118,6 +118,10 @@ python3 .factory/dispatch.py run --only <任務編號>
 
 要停就把 `enabled` 改回 `false`。見腳手架的 `docs/factory.md` 5.5.6。
 
+### 廠主在對話裡貼設計稿
+
+貼的圖只在這台機器的暫存檔，工人看不到。開任務之前**你替他放上去**：存進 `docs/design/<任務名>/`，commit、開 PR、合併進預設分支。任務內文的「在哪」寫那個路徑。合併之前不要貼 `fac-triage`。見 `fac-intake` 2.3。
+
 ### 廠主要改工廠自己的零件
 
 `factory.json`、`run-worker.sh`、`.factory/worker/` 底下，決定工人怎麼被起、能做什麼、動作怎麼記。分辨站會先在任務上寫出嚴重性，貼 `fac-needs-decision`。廠主確認了，任務送回 `fac-triage`，之後實作站照任務一路做完。見 `fac-triage` 3.4.2。

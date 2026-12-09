@@ -887,6 +887,8 @@ L1 與 L2 要重新看這一節。**它依賴「審查關卡的人看得懂 diff
 
 **三、在等的不實作。** 帶 `fac-ready` 的任務，GitHub 上的 blocked-by 還有開著的，就印「在等 #N」，不派。讀不到 blocked-by 也不派，印出來讓人看見 —— 不知道就當作在等。
 
+**等的是合併，不是關掉。** blocked-by 那一筆還開著、但它的 PR（`task/<編號>`）已經合併，就不算在等（腳手架 #155）。後面那一塊要的是前面的 code 在預設分支上。從合併到關掉之間還隔著上線站，而上線站是最常停的一站 —— 原本它停一筆，下游整串跟著停，原因跟它們無關。沒有自己 PR 的任務（拆成子任務的功能）照舊等它關掉。母任務掛的也是同一條。
+
 **母任務掛的也算。** 子任務的母任務有開著的 blocked-by，子任務照樣等，印「在等 #N（母任務 #M 掛的）」。廠主把 blocked-by 掛在他開的那一筆上，而實作派的是規格站拆出的子任務。不往上看一層，子任務照樣並行開工，擋住的只有一筆本來就不會被實作派到的母任務。規格站不把母任務的抄到每一塊：抄了之後廠主改母任務的，子任務不會跟著改（腳手架 #152）。
 
 **規格站從 design 那一道起也要等。** design 照當下的程式寫，要等的東西還沒合併，它只能猜，等那邊合併了畫面再改一輪。requirements 只問廠主要什麼，不讀程式，照樣派。預先核准的話三道一路寫完，所以從 requirements 起就等。分辨不用等。
@@ -971,6 +973,15 @@ L1 與 L2 要重新看這一節。**它依賴「審查關卡的人看得懂 diff
 
 範本的 `run-worker.sh` 起 `claude -p --output-format stream-json`，經 `.factory/worker/stream-view.py` 翻成一行一句，動作存進 `.factory/runs/`，最後印那幾行 `fac-blocked:`。它帶 `--include-partial-messages`：不帶的話，每一次模型呼叫的輸出 token 是呼叫開始時的值，加總只有整輪的三成（腳手架 #91）。要跑在 container 裡，看 `factory.json` 的 `worker.container`。這些都是起始值，工廠可以改，但兩個約定不能掉。
 
+**每一站預設都該進 container，留在本機要寫理由**（腳手架 #146）。`worker.container.skills` 列進去的站跑在 container 裡；留在本機的站在 `worker.container.local` 寫一句理由。兩邊都沒有的，派工每一輪印出來。原本範本只說「預設一站都不列」，工廠一站一站加，漏掉的站跟刻意留下的分不出來 —— factory-console 分三次加，上線與監控三次都沒被評估。
+
+| 站 | 為什麼特別要進 |
+|---|---|
+| 監控 | 它讀的東西裡有陌生人寫的字，是最可能讀到被污染輸入的一站。留在本機看得到家目錄、`~/.ssh`、`~/.config/gh` |
+| 上線 | 接上真的部署之後，規則是只能觸發、不能讀密鑰（`security.md` 第五條）。在本機跑，擋它的只剩 rules 層 |
+
+範本的 `skills` 是空的：第一次 build 之前映像不存在，列了也起不來。建廠第 5 站 build 過之後就該填。
+
 #### 5.5.5.7 一次起好幾個工人
 
 `factory.json` 的 `dispatch.parallel` 是能並行的站同時最多幾個工人。能並行的是實作、審查、驗證三站：
@@ -1000,6 +1011,8 @@ L1 與 L2 要重新看這一節。**它依賴「審查關卡的人看得懂 diff
 PR 找不到，或關了沒合併，照舊不派，並印出原因。
 
 監控站沒有任務可以貼留言。它失敗或沒寫進帳本，派工印出最後的輸出，記進 `dispatch-outcome.json`，**今天不再起它** —— 不然每一次 cron 都再起一次。明天到期再派。
+
+這樣監控站壞了，只有讀 `dispatch.log` 的人看得到。所以監控站每 `monitor.report_every_days` 天出一份報告，放 `docs/reports/<日期>.md`，跟帳本一起由 `push-log.sh` 推上預設分支。**最新一份逾期就是監控壞了** —— 不管是哪一種壞法（腳手架 #149）。腳手架這一半只負責報告固定出、放固定的地方、頻率讀得到；逾期要叫，由廠主介面做。形狀見 `fac-monitor` 3.4.2。
 
 #### 5.5.5.9 接力：一個工人結束就重排
 
@@ -1042,7 +1055,7 @@ GitHub 的 merge queue 解這件事，但兩個前提：
 | 步驟 | 做什麼 | 為什麼 |
 |---|---|---|
 | 1 | 對預設分支建一份 ruleset，規則有 `merge_queue` 與 `required_status_checks`（`factory-checks`） | queue 只能用 ruleset 開，舊式分支保護開不了 |
-| 1a | `merge_queue` 的合併方式設 **`SQUASH`**，`factory.json` 的 `dispatch.autopilot.merge_method` 也改成 `squash` | 舊式保護開了 `required_linear_history`。`MERGE` 產生合併 commit，隊列繞不過，每一筆都以 `branch_protection_failure` 被踢出來。以前的合併 commit 是廠主的管理員身分繞過的（factory-console #533） |
+| 1a | `merge_queue` 的合併方式設 `MERGE`，舊式保護的 `required_linear_history` 改成 false | 兩者同時開著，隊列產生的合併 commit 違反線性歷史，每一筆都以 `branch_protection_failure` 被踢出來 —— 隊列不像管理員能繞過（factory-console #533）。廠主選留合併 commit：回滾照樣一步，`git revert -m 1` |
 | 2 | 拿掉舊式保護的 `strict`：`gh api -X PATCH repos/{owner}/{repo}/branches/<預設分支>/protection/required_status_checks -F strict=false` | 隊列自己把 PR 跟 base 合在一起跑 CI。留著 `strict` 的話，PR 還是要先跟上才排得進去 |
 | 3 | 確認派工看得到：`gh api repos/{owner}/{repo}/rules/branches/<預設分支> --jq '.[].type'` 印得出 `merge_queue` | 派工靠這一行判斷要不要自己跟上 base |
 

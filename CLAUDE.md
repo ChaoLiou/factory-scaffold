@@ -496,7 +496,20 @@ factory-console 回報的一筆，與升級時實測撞到的兩筆。
 |---|---|
 | **autopilot 認得 merge queue**：預設分支的 ruleset 有 `merge_queue` 就送進隊列，不自己 update-branch。在隊列裡就等，被退回就停 | 一筆一筆跟上的話 N 筆是 N 輪 CI，`parallel` 調高之後證據比合併快。風險說明與證據對送進去的 head，不對 merge group 的 commit。開 queue 由廠主在 GitHub 設，步驟見 `docs/factory.md` 5.5.5.10（#157） |
 | 送進隊列用 GraphQL 的 **`enqueuePullRequest`**，不用 `gh pr merge` | 有 queue 的 repo `gh pr merge` 一律走 auto-merge，repo 沒開 auto-merge 就被拒（factory-console #533 實測） |
-| 隊列的合併方式定 **`SQUASH`**，`autopilot.merge_method` 跟著改 | `required_linear_history` 擋合併 commit，隊列繞不過，每一筆都被踢出來。保留線性歷史是因為回滾要一步退回。廠主 2026-12-10 選的 |
+| ~~隊列的合併方式定 `SQUASH`~~ | **同一天取代。**廠主改回：「不要SQUASH了 擬改回去A」 |
+| 隊列用 **`MERGE`**，骨架**拿掉 `required_linear_history`** | 隊列繞不過線性歷史，兩者只能留一個。合併 commit 留得住一筆 PR 的邊界，回滾照樣一步：`git revert -m 1 <合併 commit>`。而以前的合併 commit 本來就是廠主的管理員身分繞過線性歷史進去的，那一條早就只在紙上 |
+
+factory-console 回報的另外七筆。
+
+| 決定 | 理由 |
+|---|---|
+| blocked-by **等的是合併，不是任務關掉**。那一筆的 PR 合併了就不算在等；沒有自己 PR 的功能任務照舊等它關掉 | 上線站是最常停的一站，它停一筆下游整串跟著停，而它們要的 code 早就在預設分支上（#155） |
+| **每一站預設都該進 container**，留在本機的在 `worker.container.local` 寫理由。兩邊都沒有的派工每一輪印出來 | 工廠一站一站加，漏掉的跟刻意留下的分不出來。監控站讀陌生人的字，最該進（#146） |
+| 上線站認得**拉式部署**：跳過觸發，3.3 只看技術規格「怎麼確認」那一列。上去了沒有歸監控站 | 上線站跑在 container 裡，連不到筆電上的生產。不認這一種，每一筆都停在 3.3（#150） |
+| 合約宣告多一格 **`design.system`**，可以是 `null`。規格站畫方案、實作站改畫面時讀；審查站不讀 | 設計規範綁元件庫，內容放工廠那一側，共用層只放「去讀它」。只在那兩個時候讀，不放進 `CLAUDE.md` 每輪載入（#151） |
+| 對話裡貼的設計稿**先放進預設分支的 `docs/design/<任務名>/`，才貼 `fac-triage`** | 暫存檔工人看不到，只能照文字猜。先貼的話後面幾站在圖進來之前就開工（#153） |
+| **執行成本在 design 寫出來、用請求預算的測試擋**。審查站多一項作為最後一道 | 廠主定的：「從code層面就阻止」。效能問題不會讓測試紅、畫面也正常，擋法要在 CI 跑得到的測試裡（#156） |
+| 監控站**每 `monitor.report_every_days` 天出一份報告**，放 `docs/reports/`。沒出現就是壞了 | 廠主定的。監控的壞法一次修一種修不完；固定的產物逾期，每一種壞法都看得到。逾期要叫是廠主介面的事（#149） |
 
 ---
 

@@ -10,7 +10,8 @@
       "base_image": "{{WORKER_BASE_IMAGE}}",
       "build": "python3 .factory/ci.py build",
       "skills": [],
-      "note": "列在 skills 的站跑在 container 裡，只看得到工廠目錄、worktree 與兩把權杖。預設一站都不列。base_image 照 docs/tech-spec.md 選一個 Debian 系的映像，產品技術的執行環境由它帶。CI 的合併前檢查也跑在這個映像裡，所以它一定要填。要讓工人跑在 container 裡，跑一次 build，再把站名加進 skills。映像裡有驗證站要的瀏覽器（browser.version 那一版的 Playwright 與 Chromium），所以 fac-verify 也可以列進來。CI 上的驗證 job 還沒蓋好之前，驗證站就跑在這個一次性 container 裡"
+      "local": {},
+      "note": "列在 skills 的站跑在 container 裡，只看得到工廠目錄、worktree 與兩把權杖。**每一站都該列進來。**留在本機的站要在 local 寫理由，例如 {\"fac-ship\": \"部署要碰筆電上的 systemd\"}；沒列也沒寫理由的，派工每一輪印出來（腳手架 #146）。監控站最該進：它讀的東西裡有陌生人寫的字，留在本機看得到家目錄、~/.ssh、~/.config/gh。上線站接上真的部署之後，擋它讀密鑰的只剩 container。範本的 skills 是空的，因為第一次 build 之前映像不存在。base_image 照 docs/tech-spec.md 選一個 Debian 系的映像，產品技術的執行環境由它帶。CI 的合併前檢查也跑在這個映像裡，所以它一定要填。要讓工人跑在 container 裡，跑一次 build，再把站名加進 skills。映像裡有驗證站要的瀏覽器（browser.version 那一版的 Playwright 與 Chromium），所以 fac-verify 也可以列進來。CI 上的驗證 job 還沒蓋好之前，驗證站就跑在這個一次性 container 裡"
     }
   },
 
@@ -59,6 +60,8 @@
       }
     ],
     "note": "每一條都必須輸出 JSON。監控站只取結構化欄位 —— 它不讀原始日誌，因為裡面有終端使用者寫的字。",
+    "report_every_days": 7,
+    "report_note": "監控站每幾天出一份報告，放 docs/reports/<UTC 日期>.md。監控照舊每天跑、每天記帳本；報告是這段期間的摘要。最新一份超過這麼多天沒出，就是監控壞了 —— 壞法很多，一次修一種修不完，沒出現是每一種都看得到的那個訊號（腳手架 #149）",
     "outliers": {
       "failed_runs": 2,
       "ratio_to_median": 2,

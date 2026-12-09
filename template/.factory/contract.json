@@ -33,5 +33,9 @@
       "value": "{{ALLOWANCE_VALUE}}",
       "why": "{{ALLOWANCE_WHY}}"
     }
-  ]
+  ],
+
+  "design": {
+    "system": null
+  }
 }

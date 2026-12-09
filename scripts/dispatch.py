@@ -766,7 +766,11 @@ def repo_name(factory: Path) -> str:
 
 
 def open_blockers(factory: Path, repo: str, number):
-    """一筆任務 GitHub 上還開著的 blocked-by。讀不到回 None。"""
+    """一筆任務還在擋人的 blocked-by。讀不到回 None。
+
+    還開著、而且它的 PR 還沒合併的才算（腳手架 #155）。後面那一塊要的是前面的 code 在預設分支上，
+    不是上線站把任務關掉。上線站停下來的話，等的那一串原本全部跟著停，而它們要的東西早就合併了。
+    沒有自己的 PR 的任務（拆成子任務的功能）照舊等它關掉：規格站收尾才關它，那時每一塊都做完了。"""
     done = subprocess.run(
         ["gh", "api", f"repos/{repo}/issues/{number}/dependencies/blocked_by",
          "--jq", '[.[] | select(.state == "open") | .number]'],
@@ -774,7 +778,7 @@ def open_blockers(factory: Path, repo: str, number):
     )
     if done.returncode != 0:
         return None
-    return json.loads(done.stdout or "[]")
+    return [n for n in json.loads(done.stdout or "[]") if pr_state(factory, n) != "MERGED"]
 
 
 def waiting_on(factory: Path, repo: str, number: int):
@@ -1499,6 +1503,18 @@ def wakeup_gap(factory: Path, conf):
     return None
 
 
+def outside_container(conf):
+    """跑在廠主機器上、而且沒寫理由的站。回站名的清單（腳手架 #146）。
+
+    每一站預設都該進 container。留在本機要在 worker.container.local 寫理由，
+    不然漏掉的那一站跟刻意留下的分不出來。監控站讀陌生人寫的字，留在本機看得到廠主的家目錄。"""
+    c = (conf.get("worker") or {}).get("container") or {}
+    inside = set(c.get("skills") or [])
+    local = {k for k, v in (c.get("local") or {}).items() if str(v).strip()}
+    every = sorted({v[0] for v in DISPATCH.values() if v[0]} | {"fac-ship", "fac-monitor"})
+    return [s for s in every if s not in inside and s not in local]
+
+
 def limit_cooldown(conf, outcomes):
     """最近一次撞到用量上限之後，還要等幾分鐘。不用等回 0。"""
     minutes = (conf.get("dispatch") or {}).get("limit_cooldown_minutes", LIMIT_COOLDOWN_MINUTES)
@@ -1621,6 +1637,12 @@ def main(argv):
                   "並把 dispatch.poll 改成 cron。")
         else:
             print(f"\n提醒：{gap}。要自己跑就照 docs/factory.md 5.5.5.1 裝 cron，並把 dispatch.poll 改成 cron。")
+
+    bare = outside_container(conf)
+    if bare:
+        print(f"\n提醒：{'、'.join(bare)} 跑在你的機器上，而且沒寫理由。"
+              "要進 container 就把站名加進 factory.json 的 worker.container.skills；"
+              "要留在本機就在 worker.container.local 寫理由（docs/factory.md 5.5.5.6）。")
 
     if action != "run":
         print("\n這是 plan。要真的派工加 run。")

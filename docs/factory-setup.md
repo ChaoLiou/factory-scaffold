@@ -462,7 +462,7 @@ flowchart LR
 | `required_approving_review_count` | **0** | 工人開的 PR 跟廠主是同一個帳號，而 GitHub 不准自己核准自己的 PR。設 1 會死鎖。而且驗證關卡的點頭是**合併**，不是按 Approve |
 | `allow_force_pushes` | false | 歷史是記憶層的一部分 |
 | `allow_deletions` | false | 同上 |
-| `required_linear_history` | true | 回滾要能一步退回。線性歷史讓那一步存在 |
+| `required_linear_history` | **false** | merge queue 繞不過它，而隊列用 `MERGE` 產生合併 commit。回滾照樣一步：`git revert -m 1 <合併 commit>`。原本設 true，但合併 commit 一直是廠主的管理員身分繞過去的，那一條只在紙上（2026-12-10） |
 | `required_conversation_resolution` | true | 合併之前至少要碰過那些留言。那是讓「按通過」的成本不為零的其中一條 |
 | `dismiss_stale_reviews` | true | 新的 commit 推上去，舊的審查結果不算 |
 | `required_status_checks` | `contexts: ["factory-checks"]`，**`strict: true`** | CI 骨架的那一個 job。`strict` 讓 PR 先跟上預設分支才合併得了 —— 並行的幾塊陸續合併之後，沒跟上的那一塊檢查的是過時的那一份 |
@@ -472,7 +472,7 @@ flowchart LR
 
 `required_status_checks` 原本是 null，「CI 紅不准上」只寫在 `fac-ship` 的第二個確認裡，是 rules 層。2026-12-04 CI 骨架蓋好之後它回到 CI 層：`.github/workflows/factory-checks.yml` 在工人的映像裡跑 `checks.json`，紅了而 `red_blocks_merge` 是 true 就擋。見 `security.md` 第 2 節。
 
-**開了 merge queue 的話 `strict` 改成 false。** 隊列自己把 PR 跟 base 合在一起跑 CI，「檢查的是過時的那一份」不再發生。隊列的合併方式要是 `SQUASH`：`required_linear_history` 擋合併 commit，而隊列不像廠主能繞過。步驟見 `factory.md` 5.5.5.10。
+**開了 merge queue 的話 `strict` 改成 false。** 隊列自己把 PR 跟 base 合在一起跑 CI，「檢查的是過時的那一份」不再發生。隊列的合併方式是 `MERGE`，所以 `required_linear_history` 要是 false：它擋合併 commit，而隊列不像廠主能繞過。步驟見 `factory.md` 5.5.5.10。
 
 `required_conversation_resolution` 對證據那則留言有沒有效，要在第一個真的 PR 上確認。它擋的是 review thread，而證據是一般留言。
 
