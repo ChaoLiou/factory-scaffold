@@ -7,7 +7,6 @@
 這一份由腳手架維護。不要改 —— 改了升級會停下來回報。
 要改走外迴圈：產出一個對腳手架的 PR。
 
-
 它預設只印出「會派什麼」，不真的起工人。要真的派工用 run。
 起工人的指令讀 .factory/factory.json 的 worker.command。
 FAC_WORKER_CMD 有給的話蓋過它，沒給不用給。
@@ -86,8 +85,10 @@ REWORK_MARKERS = ("## 風險說明 —", "## 證據 —")
 VERIFY_TREE = {"fac-verify"}
 EVIDENCE_DIR = ".factory/evidence"
 
-# 有 blocked-by 還開著就不派的站。分辨、規格不用等，實作要等。
-WAIT_FOR_BLOCKERS = {"fac-implement"}
+# 有 blocked-by 還開著就不派的站。分辨不用等，實作要等。
+# 規格站從 design 那一道起要等：design 照當下的程式寫，讀不到還沒做出來的東西（腳手架 #152）。
+# requirements 那一道不讀程式，照樣派。見 spec_reads_code。
+WAIT_FOR_BLOCKERS = {"fac-implement", "fac-spec"}
 
 # 要讀合約宣告與指令宣告的站。宣告還有佔位字串就不派（#10）。
 NEEDS_DECLARATIONS = {"fac-implement", "fac-verify"}
@@ -759,20 +760,62 @@ def repo_name(factory: Path) -> str:
     return gh(["repo", "view", "--json", "nameWithOwner"], factory)["nameWithOwner"]
 
 
-def waiting_on(factory: Path, repo: str, number: int):
-    """這筆任務在等哪幾筆還開著的任務。看 GitHub 的 blocked-by，不看內文（#1）。
-
-    規格站拆出的幾塊有先後。一起貼 fac-ready 的話，派工會並行開工，
-    後面那一塊在前面那一塊還沒合併時就開始寫，只能猜介面。"""
+def open_blockers(factory: Path, repo: str, number):
+    """一筆任務 GitHub 上還開著的 blocked-by。讀不到回 None。"""
     done = subprocess.run(
         ["gh", "api", f"repos/{repo}/issues/{number}/dependencies/blocked_by",
          "--jq", '[.[] | select(.state == "open") | .number]'],
         cwd=factory, capture_output=True, text=True,
     )
     if done.returncode != 0:
-        # 讀不到就當作不知道。印出來讓人看見，不要當成沒有在等。
         return None
     return json.loads(done.stdout or "[]")
+
+
+def waiting_on(factory: Path, repo: str, number: int):
+    """這筆任務在等哪幾筆還開著的任務，每一筆印成「#N」。看 GitHub 的 blocked-by，不看內文（#1）。
+
+    規格站拆出的幾塊有先後。一起貼 fac-ready 的話，派工會並行開工，
+    後面那一塊在前面那一塊還沒合併時就開始寫，只能猜介面。
+
+    母任務掛的也算（腳手架 #152）。廠主把 blocked-by 掛在他開的那一筆上，
+    而實作派的是規格站拆出的子任務。不往上看一層，子任務照樣並行開工，擋住的只有不會被實作派到的母任務。
+    規格站不用把母任務的抄到每一塊：抄了之後廠主改母任務的，子任務不會跟著改。
+
+    讀不到就回 None：不知道就當作在等。"""
+    mine = open_blockers(factory, repo, number)
+    if mine is None:
+        return None
+    done = subprocess.run(
+        ["gh", "issue", "view", str(number), "--json", "parent", "--jq", ".parent.number // empty"],
+        cwd=factory, capture_output=True, text=True,
+    )
+    if done.returncode != 0:
+        return None
+    ids = [f"#{n}" for n in mine]
+    parent = done.stdout.strip()
+    if parent:
+        theirs = open_blockers(factory, repo, parent)
+        if theirs is None:
+            return None
+        ids += [f"#{n}（母任務 #{parent} 掛的）" for n in theirs if n != number and f"#{n}" not in ids]
+    return ids
+
+
+def spec_reads_code(spec):
+    """規格站這一次會不會寫到 design。會就要等 blocked-by（腳手架 #152）。
+
+    requirements 只問廠主要什麼，不讀程式，先寫不吃虧。design 照當下的程式寫，
+    要等的東西還沒合併就只能猜。預先核准的話一次寫完三道，從 requirements 起就要等。
+    implementing 之後子任務自己等，收尾也不讀程式，不用等。"""
+    if not spec:
+        return False
+    phase = spec.get("phase", "")
+    if phase in ("implementing", "done"):
+        return False
+    if phase in ("", "initialized"):
+        return bool(spec.get("preapproved"))
+    return True
 
 
 SPEC_STAGES = ("requirements", "design", "tasks")
@@ -1602,15 +1645,16 @@ def one_round(factory: Path, conf, action, jobs, state, outcomes, worker, ap=Non
                 ids = "、".join(f"#{n}" for n in got[0])
                 print(f"#{number:<5} {label:22} 不派工。在等子任務 {ids}")
                 continue
-        if skill in WAIT_FOR_BLOCKERS:
+        if skill in WAIT_FOR_BLOCKERS and (skill != "fac-spec" or spec_reads_code(spec)):
             repo = repo or repo_name(factory)
             blockers = waiting_on(factory, repo, number)
             if blockers is None:
                 print(f"#{number:<5} {label:22} 不派工。讀不到 blocked-by，不知道它在不在等")
                 continue
             if blockers:
-                ids = "、".join(f"#{n}" for n in blockers)
-                print(f"#{number:<5} {label:22} 不派工。在等 {ids}")
+                ids = "、".join(blockers)
+                why = "。design 要照它們做完的樣子寫" if skill == "fac-spec" else ""
+                print(f"#{number:<5} {label:22} 不派工。在等 {ids}{why}")
                 continue
         if skill in NEEDS_DECLARATIONS:
             gaps = placeholders(factory) if gaps is None else gaps
