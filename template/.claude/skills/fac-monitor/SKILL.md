@@ -20,6 +20,8 @@ description: 監控站。盯產品有沒有壞、有沒有被用、工人有沒�
 
 所以這一站有一條別站沒有的硬規則，寫在第 1 節。先讀它再做任何事。
 
+**這一站要跑在 container 裡。** 讀到被污染的輸入，傷害只到 container 為止，碰不到廠主的家目錄與權杖檔。這一條不是你能做到的事，是派工替你安排的：`factory.json` 的 `worker.container.skills` 沒列 `fac-monitor`，派工每一輪會印出來（`docs/factory.md` 5.5.5.6）。
+
 ## 1. 只取結構化欄位
 
 **取這些：**

@@ -973,6 +973,15 @@ L1 與 L2 要重新看這一節。**它依賴「審查關卡的人看得懂 diff
 
 範本的 `run-worker.sh` 起 `claude -p --output-format stream-json`，經 `.factory/worker/stream-view.py` 翻成一行一句，動作存進 `.factory/runs/`，最後印那幾行 `fac-blocked:`。它帶 `--include-partial-messages`：不帶的話，每一次模型呼叫的輸出 token 是呼叫開始時的值，加總只有整輪的三成（腳手架 #91）。要跑在 container 裡，看 `factory.json` 的 `worker.container`。這些都是起始值，工廠可以改，但兩個約定不能掉。
 
+**每一站預設都該進 container，留在本機要寫理由**（腳手架 #146）。`worker.container.skills` 列進去的站跑在 container 裡；留在本機的站在 `worker.container.local` 寫一句理由。兩邊都沒有的，派工每一輪印出來。原本範本只說「預設一站都不列」，工廠一站一站加，漏掉的站跟刻意留下的分不出來 —— factory-console 分三次加，上線與監控三次都沒被評估。
+
+| 站 | 為什麼特別要進 |
+|---|---|
+| 監控 | 它讀的東西裡有陌生人寫的字，是最可能讀到被污染輸入的一站。留在本機看得到家目錄、`~/.ssh`、`~/.config/gh` |
+| 上線 | 接上真的部署之後，規則是只能觸發、不能讀密鑰（`security.md` 第五條）。在本機跑，擋它的只剩 rules 層 |
+
+範本的 `skills` 是空的：第一次 build 之前映像不存在，列了也起不來。建廠第 5 站 build 過之後就該填。
+
 #### 5.5.5.7 一次起好幾個工人
 
 `factory.json` 的 `dispatch.parallel` 是能並行的站同時最多幾個工人。能並行的是實作、審查、驗證三站：
