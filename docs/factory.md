@@ -1055,7 +1055,7 @@ GitHub 的 merge queue 解這件事，但兩個前提：
 | 步驟 | 做什麼 | 為什麼 |
 |---|---|---|
 | 1 | 對預設分支建一份 ruleset，規則有 `merge_queue` 與 `required_status_checks`（`factory-checks`） | queue 只能用 ruleset 開，舊式分支保護開不了 |
-| 1a | `merge_queue` 的合併方式設 **`SQUASH`**，`factory.json` 的 `dispatch.autopilot.merge_method` 也改成 `squash` | 舊式保護開了 `required_linear_history`。`MERGE` 產生合併 commit，隊列繞不過，每一筆都以 `branch_protection_failure` 被踢出來。以前的合併 commit 是廠主的管理員身分繞過的（factory-console #533） |
+| 1a | `merge_queue` 的合併方式設 `MERGE`，舊式保護的 `required_linear_history` 改成 false | 兩者同時開著，隊列產生的合併 commit 違反線性歷史，每一筆都以 `branch_protection_failure` 被踢出來 —— 隊列不像管理員能繞過（factory-console #533）。廠主選留合併 commit：回滾照樣一步，`git revert -m 1` |
 | 2 | 拿掉舊式保護的 `strict`：`gh api -X PATCH repos/{owner}/{repo}/branches/<預設分支>/protection/required_status_checks -F strict=false` | 隊列自己把 PR 跟 base 合在一起跑 CI。留著 `strict` 的話，PR 還是要先跟上才排得進去 |
 | 3 | 確認派工看得到：`gh api repos/{owner}/{repo}/rules/branches/<預設分支> --jq '.[].type'` 印得出 `merge_queue` | 派工靠這一行判斷要不要自己跟上 base |
 
