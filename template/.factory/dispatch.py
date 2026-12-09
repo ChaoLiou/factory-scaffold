@@ -1725,14 +1725,15 @@ def one_round(factory: Path, conf, action, jobs, state, outcomes, worker, ap=Non
         if spec and spec.get("phase") == "implementing":
             # 拆完了，子任務在跑。全部關了才叫規格站回來收尾（fac-spec 6.2）。
             kids, got, blocks = children_mark(factory, number)
-            total = got[1] if got else 0
+            if got is None:
+                # 先看讀不讀得到。讀失敗當成 0 筆的話，gh 一時失敗就白起一個規格站去補開（腳手架 #163）。
+                print(f"#{number:<5} {label:22} 不派工。implementing，但讀不到掛在它底下的子任務")
+                continue
+            total = got[1]
             if blocks and total < blocks:
                 # 開子任務開到一半斷了。只等開出來的那幾筆，少的塊要到全部上線後才發現（腳手架 #122）。
                 # 叫規格站回來補開。它照標題認得開過的那幾塊，不會重開（fac-spec 6）。
                 note = f"子任務只開了 {total} 筆，tasks.md 有 {blocks} 塊。叫規格站補開"
-            elif got is None:
-                print(f"#{number:<5} {label:22} 不派工。implementing，但讀不到掛在它底下的子任務")
-                continue
             elif got[0]:
                 ids = "、".join(f"#{n}" for n in got[0])
                 print(f"#{number:<5} {label:22} 不派工。在等子任務 {ids}")
