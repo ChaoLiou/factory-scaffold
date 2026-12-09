@@ -131,6 +131,7 @@ L1 民眾與 L2 稍有背景是設計保留，未來會存在。保留它們而�
 | 腳本 | 做什麼 | 怎麼驗它還活著 |
 |---|---|---|
 | `scripts/shared-hashes.py` | 算共用檔案的雜湊。建廠時寫，升級時比對 | `python3 scripts/shared-hashes.py list template` |
+| `scripts/upgrade-factory.py` | 把一座工廠的共用層升級到腳手架現在的 commit。在對話裡跑，不開任務 | `python3 scripts/upgrade-factory.py <工廠 worktree> --check` |
 | `scripts/new-factory.sh` | 從範本產生一座工廠。只做第 2 站的機械部分 | `bash -n scripts/new-factory.sh` |
 | `scripts/dispatch.py` | 派工。它是派工表唯一的機器可讀副本 | `python3 scripts/dispatch.py table` |
 

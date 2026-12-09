@@ -124,6 +124,20 @@ python3 .factory/dispatch.py run --only <任務編號>
 
 共用的零件（`manifest.json` 的雜湊守的那些）不在這裡改，要改走外迴圈。
 
+### 廠主要升級腳手架
+
+升級是外迴圈，**不開任務**。工人碰不到腳手架，開成任務會派給實作站，然後卡住（腳手架 #143）。在對話裡做：
+
+```
+git -C <工廠> worktree add ../<工廠>-upgrade -b chore/scaffold-<版本> origin/main
+python3 <腳手架>/scripts/upgrade-factory.py ../<工廠>-upgrade --check
+python3 <腳手架>/scripts/upgrade-factory.py ../<工廠>-upgrade
+```
+
+它停下來（共用檔案被本地改過、腳手架拿掉了某個共用檔案），就照它印的回廠主，不要手動繞過。跑完照它列的「非共用的範本檔案」看要不要跟著改，跑測試，commit，開 PR，連到腳手架那一筆。
+
+廠主說「升級」之前，先跟他說這一版帶進什麼：腳手架上一版到這一版的 PR 清單。
+
 ### 簡單任務不經過規格關卡
 
 分辨站判「簡單」的時候，那筆任務跳過規格關卡。
