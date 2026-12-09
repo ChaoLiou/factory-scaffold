@@ -1037,6 +1037,18 @@ GitHub 的 merge queue 解這件事，但兩個前提：
 
 開了之後，合併的人用 `gh pr merge` 就是排進隊列。上線站「合併要晚於證據」照樣成立：隊列合併的時間仍然晚於證據。
 
+**開 queue 的步驟。** 腳手架不替廠主開 —— 它改的是預設分支的規則。廠主在 GitHub 的設定裡開，或同意由 Claude 用 `gh api` 建：
+
+| 步驟 | 做什麼 | 為什麼 |
+|---|---|---|
+| 1 | 對預設分支建一份 ruleset，規則有 `merge_queue` 與 `required_status_checks`（`factory-checks`） | queue 只能用 ruleset 開，舊式分支保護開不了 |
+| 2 | 拿掉舊式保護的 `strict`：`gh api -X PATCH repos/{owner}/{repo}/branches/<預設分支>/protection/required_status_checks -F strict=false` | 隊列自己把 PR 跟 base 合在一起跑 CI。留著 `strict` 的話，PR 還是要先跟上才排得進去 |
+| 3 | 確認派工看得到：`gh api repos/{owner}/{repo}/rules/branches/<預設分支> --jq '.[].type'` 印得出 `merge_queue` | 派工靠這一行判斷要不要自己跟上 base |
+
+舊式保護的其他設定留著。ruleset 與舊式保護同時生效，兩邊取嚴的。
+
+**派工怎麼用它**，見 5.5.6。
+
 #### 5.5.5.5 還沒做的
 
 | 缺 | 卡在什麼 |
@@ -1089,7 +1101,15 @@ GitHub 的 merge queue 解這件事，但兩個前提：
 | 審查與驗證對新的 head 照常重跑 | 解衝突會改到 code。關卡不少一個 |
 | 同一個 head 退回過一次還衝突，就停 | 實作站沒解掉，再退回只是繞圈。記在 `dispatch-outcome.json` 的 `autopilot` |
 
-**開了 merge queue 的話**，`gh pr merge` 是排進隊列。派工看 PR 還沒變成 `MERGED` 就記成「排進隊列」，不派上線站、也不再排一次；隊列合併之後照常派。
+**開了 merge queue 的話，派工不自己跟上，把 PR 送進隊列**（腳手架 #157）。一筆一筆 update-branch 的話，N 筆就是 N 輪 CI，而且合併一筆其他的又落後。並行開得越多，證據產出得比合併快，隊列越排越長。
+
+| 規則 | 為什麼 |
+|---|---|
+| 派工讀預設分支的 ruleset，有 `merge_queue` 才走這條。讀不到當成沒開 | 沒開 queue 的 repo 照上面一筆一筆跟上 |
+| 送進隊列之前五件照樣全查。風險說明與證據要對**送進去的那個 head** | 隊列在 merge group 上合出來的 commit 不是 PR 的 head，不拿它比。多出來的只有 base 上已經過了關卡的東西，而 merge group 上的 CI 照樣要綠 |
+| `gh pr merge` 不帶合併方式 | 合併方式由隊列的設定決定。`merge_method` 只在沒開 queue 時用 |
+| PR 在隊列裡就等，不當成失敗或停下來 | 也不再排一次，不派上線站。隊列合併之後 PR 變成 `MERGED`，照常派 |
+| 排進去過、現在不在隊列裡、也沒合併，就停 | 隊列退回了：merge group 上的 CI 沒過，或有人移出隊列。照停下來的規則在任務上留言。推了新的 commit，head 不一樣，審查與驗證照常重跑之後再排 |
 
 **範圍：** `when` 是 `"all"` 是整座工廠。`{"labels": [...]}` 是任務帶其中一個標籤，或它的父任務帶 —— 規格站拆出的子任務不帶廠主貼在原任務上的標籤。
 
