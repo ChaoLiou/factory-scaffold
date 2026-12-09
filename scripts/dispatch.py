@@ -766,7 +766,11 @@ def repo_name(factory: Path) -> str:
 
 
 def open_blockers(factory: Path, repo: str, number):
-    """一筆任務 GitHub 上還開著的 blocked-by。讀不到回 None。"""
+    """一筆任務還在擋人的 blocked-by。讀不到回 None。
+
+    還開著、而且它的 PR 還沒合併的才算（腳手架 #155）。後面那一塊要的是前面的 code 在預設分支上，
+    不是上線站把任務關掉。上線站停下來的話，等的那一串原本全部跟著停，而它們要的東西早就合併了。
+    沒有自己的 PR 的任務（拆成子任務的功能）照舊等它關掉：規格站收尾才關它，那時每一塊都做完了。"""
     done = subprocess.run(
         ["gh", "api", f"repos/{repo}/issues/{number}/dependencies/blocked_by",
          "--jq", '[.[] | select(.state == "open") | .number]'],
@@ -774,7 +778,7 @@ def open_blockers(factory: Path, repo: str, number):
     )
     if done.returncode != 0:
         return None
-    return json.loads(done.stdout or "[]")
+    return [n for n in json.loads(done.stdout or "[]") if pr_state(factory, n) != "MERGED"]
 
 
 def waiting_on(factory: Path, repo: str, number: int):
