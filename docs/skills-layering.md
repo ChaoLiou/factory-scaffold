@@ -153,7 +153,8 @@ flowchart LR
 |---|---|
 | 觸發 | 腳手架有新版，或廠主手動要求 |
 | 讀 | `.factory/manifest.json` |
-| 做 | 比對共用檔案的雜湊，一樣的換掉，不一樣的回報。用 `scripts/shared-hashes.py verify` |
+| 做 | 比對共用檔案的雜湊，一樣的換掉，不一樣的回報。用 `scripts/upgrade-factory.py`，它先跑 `shared-hashes.py verify` |
+| 在哪做 | 廠主的對話裡。**不開任務**：工人碰不到腳手架（腳手架 #143） |
 | 關卡 | **廠主確認要換**。有雜湊不符時一定要人看 |
 | 驗收 | **跑一次驗證站** |
 
