@@ -1117,13 +1117,17 @@ def reviewed_head(factory: Path, head: str, risk: str, evidence: str, updated):
 
 def merge_queue_on(factory: Path, base: str):
     """base 分支的 ruleset 有沒有 merge queue。讀不到當成沒有，照舊一筆一筆 update-branch。"""
-    if base not in _QUEUE_CACHE:
+    key = (str(factory), base)
+    if key not in _QUEUE_CACHE:
         done = subprocess.run(
             ["gh", "api", f"repos/{{owner}}/{{repo}}/rules/branches/{base}", "--jq", '[.[].type] | index("merge_queue") != null'],
             cwd=factory, capture_output=True, text=True,
         )
-        _QUEUE_CACHE[base] = done.returncode == 0 and done.stdout.strip() == "true"
-    return _QUEUE_CACHE[base]
+        if done.returncode != 0:
+            # 讀失敗不記下來，下一筆再問。記成「沒開」會讓這一輪全部改走一筆一筆跟上。
+            return False
+        _QUEUE_CACHE[key] = done.stdout.strip() == "true"
+    return _QUEUE_CACHE[key]
 
 
 def in_merge_queue(factory: Path, pr: str):
