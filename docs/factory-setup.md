@@ -472,6 +472,8 @@ flowchart LR
 
 `required_status_checks` 原本是 null，「CI 紅不准上」只寫在 `fac-ship` 的第二個確認裡，是 rules 層。2026-12-04 CI 骨架蓋好之後它回到 CI 層：`.github/workflows/factory-checks.yml` 在工人的映像裡跑 `checks.json`，紅了而 `red_blocks_merge` 是 true 就擋。見 `security.md` 第 2 節。
 
+**開了 merge queue 的話 `strict` 改成 false。** 隊列自己把 PR 跟 base 合在一起跑 CI，「檢查的是過時的那一份」不再發生。步驟見 `factory.md` 5.5.5.10。
+
 `required_conversation_resolution` 對證據那則留言有沒有效，要在第一個真的 PR 上確認。它擋的是 review thread，而證據是一般留言。
 
 ### 4.2 對照表

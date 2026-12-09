@@ -143,6 +143,11 @@ UPDATING_KEY = "_updating"
 UPDATING_MAX_MINUTES = 60
 # 從 head 往回找審過的 commit，最多走幾步。每一步都是 autopilot 自己 update-branch 出來的合併。
 UPDATE_CHAIN_MAX = 5
+# 預設分支開了 merge queue 的話，autopilot 把 PR 送進隊列，不自己 update-branch（腳手架 #157）。
+# 一次 run 只問一次：分支規則不會在一輪裡變。
+_QUEUE_CACHE = {}
+IN_QUEUE_QUERY = ("query($owner:String!,$repo:String!,$n:Int!)"
+                  "{repository(owner:$owner,name:$repo){pullRequest(number:$n){isInMergeQueue}}}")
 
 # 跑在工廠主 checkout 的站以外的那幾站。它們各有自己的 worktree，不受主 checkout 分岔影響（腳手架 #119）。
 OWN_TREE = {"fac-implement", "fac-verify"}
@@ -1110,6 +1115,30 @@ def reviewed_head(factory: Path, head: str, risk: str, evidence: str, updated):
     return None
 
 
+def merge_queue_on(factory: Path, base: str):
+    """base 分支的 ruleset 有沒有 merge queue。讀不到當成沒有，照舊一筆一筆 update-branch。"""
+    if base not in _QUEUE_CACHE:
+        done = subprocess.run(
+            ["gh", "api", f"repos/{{owner}}/{{repo}}/rules/branches/{base}", "--jq", '[.[].type] | index("merge_queue") != null'],
+            cwd=factory, capture_output=True, text=True,
+        )
+        _QUEUE_CACHE[base] = done.returncode == 0 and done.stdout.strip() == "true"
+    return _QUEUE_CACHE[base]
+
+
+def in_merge_queue(factory: Path, pr: str):
+    """PR 在不在 merge queue 裡。讀不到回 None。"""
+    done = subprocess.run(
+        ["gh", "api", "graphql", "-f", f"query={IN_QUEUE_QUERY}",
+         "-F", "owner={owner}", "-F", "repo={repo}", "-F", f"n={pr}",
+         "--jq", ".data.repository.pullRequest.isInMergeQueue"],
+        cwd=factory, capture_output=True, text=True,
+    )
+    if done.returncode != 0:
+        return None
+    return done.stdout.strip() == "true"
+
+
 def autopilot_update_branch(factory: Path, outcomes, held, number: int, pr: str, head: str):
     """head 落後 base：跟上它，下一輪等 CI 對新的 head 跑完再合併。回 (結果, 理由)。
 
@@ -1141,6 +1170,7 @@ def autopilot_merge(factory: Path, ap, number: int, outcomes=None):
     風險說明讀不出落在哪一格，當成右下角 —— 跟審查站「判不出來就當難撤銷」同一條。
 
     head 落後 base 不是要廠主判斷的事。autopilot 自己 update-branch，一次一筆（腳手架 #125）。
+    base 開了 merge queue 就不自己跟上，送進隊列，由隊列一次排好幾筆（腳手架 #157）。
     跟兄弟塊衝突也不是。派工退回實作站，見 autopilot_conflict（腳手架 #130）。"""
     outcomes = outcomes if outcomes is not None else {}
     held = outcomes.setdefault(AUTOPILOT_KEY, {})
@@ -1190,16 +1220,34 @@ def autopilot_merge(factory: Path, ap, number: int, outcomes=None):
     if method not in ("merge", "squash", "rebase"):
         return "stop", f"dispatch.autopilot.merge_method 是 {method}，只認 merge、squash、rebase"
     pr = str(d["number"])
-    if (held.get(str(number)) or {}).get("queued") == head:
-        return "wait", f"{head} 已經排進 merge queue"
-    if d.get("mergeStateStatus") == "BEHIND":
-        return autopilot_update_branch(factory, outcomes, held, number, pr, head_full)
-    done = subprocess.run(["gh", "pr", "merge", pr, f"--{method}"],
-                          cwd=factory, capture_output=True, text=True)
-    if done.returncode != 0:
-        if "not up to date" in done.stderr:
+    queue = merge_queue_on(factory, d.get("baseRefName") or "main")
+    if queue:
+        # 送進隊列的就是現在這個 head，風險說明與證據上面剛對它確認過。
+        # 隊列在 merge group 上合出來的 commit 不是 PR 的 head，不拿它比（腳手架 #157）。
+        inside = in_merge_queue(factory, pr)
+        if inside:
+            return "wait", f"{head} 在 merge queue 裡"
+        if (held.get(str(number)) or {}).get("queued") == head:
+            if inside is None:
+                return "wait", f"{head} 排進過 merge queue，讀不到它還在不在"
+            if pr_state(factory, number) == "MERGED":
+                return "merged", f"{m.group(1)} × {m.group(2)}"
+            return "stop", (f"merge queue 把 {head} 退回來了：merge group 上的 CI 沒過，或有人把它移出隊列。"
+                            "推新的 commit，或自己再排一次")
+        done = subprocess.run(["gh", "pr", "merge", pr], cwd=factory, capture_output=True, text=True)
+        if done.returncode != 0:
+            return "stop", f"gh pr merge 沒有排進 merge queue：{done.stderr.strip()[-300:]}"
+    else:
+        if (held.get(str(number)) or {}).get("queued") == head:
+            return "wait", f"{head} 已經排進 merge queue"
+        if d.get("mergeStateStatus") == "BEHIND":
             return autopilot_update_branch(factory, outcomes, held, number, pr, head_full)
-        return "stop", f"gh pr merge 失敗：{done.stderr.strip()[-300:]}"
+        done = subprocess.run(["gh", "pr", "merge", pr, f"--{method}"],
+                              cwd=factory, capture_output=True, text=True)
+        if done.returncode != 0:
+            if "not up to date" in done.stderr:
+                return autopilot_update_branch(factory, outcomes, held, number, pr, head_full)
+            return "stop", f"gh pr merge 失敗：{done.stderr.strip()[-300:]}"
     queued = pr_state(factory, number) != "MERGED"
     if (held.get(UPDATING_KEY) or {}).get("number") == number:
         held.pop(UPDATING_KEY)
