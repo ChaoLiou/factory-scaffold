@@ -72,6 +72,8 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 類型標籤四個，不是狀態，貼上去不撕：`fac-kind-bug`、`fac-kind-feature`、`fac-kind-copy`、`fac-kind-chore`。
 
+格標籤四個，也不是狀態，一筆只帶一個：`fac-sev-normal`（好撤銷 × 小範圍）、`fac-sev-notice`（好撤銷 × 大範圍）、`fac-sev-important`（難撤銷 × 小範圍）、`fac-sev-major`（難撤銷 × 大範圍）。分辨站貼，審查站判的格不一樣就改掉。
+
 上線之後關掉任務。沒有 `fac-shipped` —— 關掉任務本身就是那個狀態。
 
 ### 廠主點名一站
