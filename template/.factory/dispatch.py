@@ -151,6 +151,9 @@ UPDATE_CHAIN_MAX = 5
 _QUEUE_CACHE = {}
 IN_QUEUE_QUERY = ("query($owner:String!,$repo:String!,$n:Int!)"
                   "{repository(owner:$owner,name:$repo){pullRequest(number:$n){isInMergeQueue}}}")
+# 不用 gh pr merge：有 queue 的 repo 它一律走 enablePullRequestAutoMerge，
+# 而 repo 沒開 auto-merge 就被拒，送不進去（factory-console #533 實測）。
+ENQUEUE_MUTATION = "mutation($id:ID!){enqueuePullRequest(input:{pullRequestId:$id}){mergeQueueEntry{position}}}"
 
 # 跑在工廠主 checkout 的站以外的那幾站。它們各有自己的 worktree，不受主 checkout 分岔影響（腳手架 #119）。
 OWN_TREE = {"fac-implement", "fac-verify"}
@@ -1146,6 +1149,21 @@ def in_merge_queue(factory: Path, pr: str):
     return done.stdout.strip() == "true"
 
 
+def enqueue(factory: Path, pr: str):
+    """把 PR 送進 merge queue。回 None 是成功，不然回錯誤訊息。"""
+    done = subprocess.run(["gh", "pr", "view", pr, "--json", "id", "--jq", ".id"],
+                          cwd=factory, capture_output=True, text=True)
+    if done.returncode != 0 or not done.stdout.strip():
+        return f"讀不到 PR 的 id：{done.stderr.strip()[-200:]}"
+    done = subprocess.run(
+        ["gh", "api", "graphql", "-f", f"query={ENQUEUE_MUTATION}", "-f", f"id={done.stdout.strip()}"],
+        cwd=factory, capture_output=True, text=True,
+    )
+    if done.returncode != 0:
+        return done.stderr.strip()[-300:]
+    return None
+
+
 def autopilot_update_branch(factory: Path, outcomes, held, number: int, pr: str, head: str):
     """head 落後 base：跟上它，下一輪等 CI 對新的 head 跑完再合併。回 (結果, 理由)。
 
@@ -1241,9 +1259,9 @@ def autopilot_merge(factory: Path, ap, number: int, outcomes=None):
                 return "merged", f"{m.group(1)} × {m.group(2)}"
             return "stop", (f"merge queue 把 {head} 退回來了：merge group 上的 CI 沒過，或有人把它移出隊列。"
                             "推新的 commit，或自己再排一次")
-        done = subprocess.run(["gh", "pr", "merge", pr], cwd=factory, capture_output=True, text=True)
-        if done.returncode != 0:
-            return "stop", f"gh pr merge 沒有排進 merge queue：{done.stderr.strip()[-300:]}"
+        err = enqueue(factory, pr)
+        if err:
+            return "stop", f"送不進 merge queue：{err}"
     else:
         if (held.get(str(number)) or {}).get("queued") == head:
             return "wait", f"{head} 已經排進 merge queue"
