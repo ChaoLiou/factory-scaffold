@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 #
-# 監控站唯一拿得到的 git。把 docs/factory-log.md commit 並 push 到預設分支。
+# 監控站唯一拿得到的 git。把 docs/factory-log.md 與 docs/reports/ commit 並 push 到預設分支。
+#
+# docs/reports/ 是監控報告，每 monitor.report_every_days 天一份（腳手架 #149）。
+# 它跟帳本分兩個 commit 推：spec-git.sh 一次只守一個路徑。
 # **整檔共用，腳手架維護。雜湊守它。**
 #
 # 為什麼要有它（腳手架 #59）：監控站寫了帳本，卻沒有 commit 的路。記了沒推，等於只記在
@@ -28,15 +31,24 @@ SPEC_GIT_NAME=push-log
 SPEC_GIT_APPROVALS=0
 . "$(dirname -- "${BASH_SOURCE[0]}")/spec-git.sh"
 
-[[ $# -eq 0 ]] || spec_git_fail "用法：$0。不收參數 —— 它只推 docs/factory-log.md"
+[[ $# -eq 0 ]] || spec_git_fail "用法：$0。不收參數 —— 它只推 docs/factory-log.md 與 docs/reports/"
 
 spec_git_prepare
+day=$(date -u +%Y-%m-%d)
+
 dir="docs/factory-log.md"
 [[ -f $dir && ! -L $dir ]] || spec_git_fail "找不到 $dir，或它不是一般檔案"
-
 if [[ -z $(git status --porcelain -- "$dir") ]]; then
   echo "push-log：$dir 沒有改動，不 commit"
-  exit 0
+else
+  spec_git_commit_push "帳本：監控站 $day"
 fi
 
-spec_git_commit_push "帳本：監控站 $(date -u +%Y-%m-%d)"
+dir="docs/reports"
+if [[ -L $dir ]]; then
+  spec_git_fail "$dir 是連結，不推"
+elif [[ -d $dir && -n $(git status --porcelain -- "$dir") ]]; then
+  spec_git_commit_push "監控報告：$day"
+else
+  echo "push-log：$dir 沒有改動，不 commit"
+fi

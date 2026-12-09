@@ -24,6 +24,7 @@ on:
     paths:
       - "specs/**"
       - "docs/factory-log.md"
+      - "docs/reports/**"
       - ".factory/worker/**"
       - ".factory/factory.json"
   workflow_dispatch:

@@ -102,13 +102,14 @@
         "Grep",
         "Glob",
         "Edit(docs/factory-log.md)",
+        "Edit(docs/reports/**)",
         "Edit(.factory/tmp/**)",
         "Bash(gh issue create:*)",
         "Bash(.factory/gh-events.py:*)",
         "Bash(.factory/push-log.sh:*)",
         "Bash(.factory/trace-stats.py:*)"
       ],
-      "why": "它寫帳本、開新任務。讀 GitHub 只透過 .factory/gh-events.py：它只印編號、狀態、時間、標籤事件與規格的三道狀態，不印標題、內文、留言 —— 「只取結構化欄位」因此是架構層。不給 gh issue list／view 與 gh api：前者帶得出全文，後者的規則只比對開頭，給了讀就給了 -X DELETE（腳手架 #55）。Edit 收到帳本與 .factory/tmp/，它改不了那支腳本。帳本寫完用 .factory/push-log.sh 推：它只 commit docs/factory-log.md，推預設分支。不給裸的 git，理由跟規格站一樣（腳手架 #59）。中位數與離群用 .factory/trace-stats.py 算：它只讀一站的 span，只印數字。不給 python3：放行 python3 .factory/tmp/* 等於放行任意程式，而沒有工具時工人在推理裡自己算，span 一多就算錯，算錯了不留痕跡（腳手架 #137）。監控來源的指令由 factory.json 宣告，所以那幾條要另外加進 run-worker.sh"
+      "why": "它寫帳本、開新任務。讀 GitHub 只透過 .factory/gh-events.py：它只印編號、狀態、時間、標籤事件與規格的三道狀態，不印標題、內文、留言 —— 「只取結構化欄位」因此是架構層。不給 gh issue list／view 與 gh api：前者帶得出全文，後者的規則只比對開頭，給了讀就給了 -X DELETE（腳手架 #55）。Edit 收到帳本、docs/reports/ 與 .factory/tmp/，它改不了那支腳本。監控報告每 monitor.report_every_days 天一份，push-log.sh 一起推（腳手架 #149）。帳本寫完用 .factory/push-log.sh 推：它只 commit docs/factory-log.md，推預設分支。不給裸的 git，理由跟規格站一樣（腳手架 #59）。中位數與離群用 .factory/trace-stats.py 算：它只讀一站的 span，只印數字。不給 python3：放行 python3 .factory/tmp/* 等於放行任意程式，而沒有工具時工人在推理裡自己算，span 一多就算錯，算錯了不留痕跡（腳手架 #137）。監控來源的指令由 factory.json 宣告，所以那幾條要另外加進 run-worker.sh"
     },
     "fac-improve-triage": {
       "allow": [
