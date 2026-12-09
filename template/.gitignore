@@ -9,6 +9,8 @@
 .factory/dispatch-state.json
 # 工人結束之後怎麼了：失敗、停下來、撞到用量上限。同上，這台機器上的事。
 .factory/dispatch-outcome.json
+# 工廠回饋的佇列。派工每一輪寫，外迴圈開頭讀。同上，這台機器上的事。
+.factory/feedback.json
 # 同一時間只准一輪派工的鎖。
 .factory/dispatch-run.lock
 # cron 跑派工的輸出。這台機器上的事。

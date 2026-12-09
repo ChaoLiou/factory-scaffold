@@ -154,6 +154,15 @@ TAIL_LINES = 40
 # 工人被擋下的動作，run-worker.sh 一個一行印成這個樣子（5.5.5.6）。
 BLOCKED_PREFIX = "fac-blocked: "
 
+# 工廠回饋的本地佇列（腳手架 #138）。這台機器上的事，不進版本控制。
+FEEDBACK_FILE = ".factory/feedback.json"
+# 工人最後的輸出裡那一段的標題，與每一條的四種。每一份 fac-* skill 的「工廠回饋」那一節寫同一個形狀。
+FEEDBACK_HEAD_RE = re.compile(r"^#*\s*工廠回饋\s*$")
+FEEDBACK_ITEM_RE = re.compile(r"^[-*]\s*(缺|不符|重複|衝突)\s*[：:]\s*(.+)$")
+# 佇列最多留幾條、一條記幾個任務與 commit。舊的先丟。
+FEEDBACK_MAX = 300
+FEEDBACK_KEEP = 10
+
 
 def die(msg):
     raise SystemExit(msg)
@@ -1169,6 +1178,98 @@ def autopilot_hold(factory: Path, outcomes, number: int, reason: str):
     save_json(factory, OUTCOME_FILE, outcomes)
 
 
+def feedback_items(tail):
+    """工人最後的輸出裡的「工廠回饋」那一段。回 (有沒有那一段, [(種類, 一句話)])。
+
+    那一段要在最後的輸出的最後，派工只留最後 TAIL_LINES 行。寫「沒有」就是有那一段、零條。"""
+    start = None
+    for i, line in enumerate(tail):
+        if FEEDBACK_HEAD_RE.match(line.strip()):
+            start = i
+    if start is None:
+        return False, []
+    items = []
+    for line in tail[start + 1:]:
+        line = line.strip()
+        if line.startswith("#"):
+            break
+        m = FEEDBACK_ITEM_RE.match(line)
+        if m:
+            items.append((m.group(1), m.group(2).strip()[:200]))
+    return True, items
+
+
+def norm(text):
+    """合併用的鍵。數字換成 #，空白收成一個 —— 同一條指令帶不同的任務編號算同一件事。"""
+    return re.sub(r"\s+", " ", re.sub(r"\d+", "#", text)).strip()[:160]
+
+
+def collect_feedback(factory: Path, skill: str, task, result: str, code: int, tail, blocked):
+    """收一輪的工廠回饋進本地佇列（腳手架 #138）。撞到用量上限的那一輪不收。
+
+    三樣：工人自己寫的那一段、被擋下的動作、失敗。同一件事合成一條，記次數、站、任務、commit。
+    合併只認字面：意思一樣、字不一樣的兩條由外迴圈合。派工是程式，不猜意思。"""
+    has_block, items = feedback_items(tail)
+    found = [(kind, text) for kind, text in items]
+    found += [("擋", b[:200]) for b in blocked]
+    if result == "failed":
+        found.append(("失敗", f"結束碼 {code}"))
+    head = subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=factory,
+                          capture_output=True, text=True).stdout.strip()
+    at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    with WRITE_LOCK:
+        path = factory / FEEDBACK_FILE
+        try:
+            q = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            q = {}
+        q.setdefault("note", "工廠回饋的佇列。派工每一輪寫，外迴圈開頭讀。出現兩次以上的才是訊號。腳手架 docs/factory.md 7.5")
+        entries = {e["key"]: e for e in q.get("items", []) if isinstance(e, dict) and "key" in e}
+        for kind, text in found:
+            key = f"{kind}|{skill}|{norm(text)}"
+            e = entries.setdefault(key, {"key": key, "kind": kind, "skill": skill, "text": text,
+                                         "count": 0, "first": at, "tasks": [], "commits": []})
+            e["count"] += 1
+            e["last"] = at
+            for field, v in (("tasks", task), ("commits", head)):
+                if v and v not in e[field]:
+                    e[field] = (e[field] + [v])[-FEEDBACK_KEEP:]
+        if code == 0 and not has_block:
+            # 工人沒寫那一段。漏要看得見：外迴圈看得到哪一站常常不寫。
+            missing = q.setdefault("missing", {})
+            missing[skill] = missing.get(skill, 0) + 1
+        q["items"] = sorted(entries.values(), key=lambda e: e.get("last", ""))[-FEEDBACK_MAX:]
+        save_json(factory, FEEDBACK_FILE, q)
+    if found:
+        print(f"       工廠回饋 {len(found)} 條收進 {FEEDBACK_FILE}")
+
+
+def feedback_summary(factory: Path):
+    """外迴圈提醒裡的那一段：出現兩次以上的幾條。沒有回空字串。"""
+    try:
+        q = json.loads((factory / FEEDBACK_FILE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return ""
+    hot = sorted((e for e in q.get("items", []) if e.get("count", 0) >= 2),
+                 key=lambda e: -e["count"])[:15]
+    missing = q.get("missing") or {}
+    if not hot and not missing:
+        return ""
+    out = f"\n工廠回饋（`{FEEDBACK_FILE}`，出現兩次以上的，最多 15 條）：\n\n"
+    if hot:
+        out += "| 次數 | 站 | 種類 | 一句話 |\n|---|---|---|---|\n"
+        for e in hot:
+            text = str(e.get("text", "")).replace("|", "¦").replace("`", "ˋ").replace("\n", " ")[:120]
+            out += f"| {e['count']} | `{e.get('skill')}` | {e.get('kind')} | {text} |\n"
+    else:
+        out += "沒有出現兩次以上的。\n"
+    if missing:
+        out += "\n沒寫「工廠回饋」那一段的輪數：" + "、".join(f"`{k}` {v}" for k, v in sorted(missing.items())) + "\n"
+    out += ("\n入口、上線、監控沒有自己的外迴圈，它們的那幾條在對話裡跟廠主一起看。"
+            "問題在共用零件的，廠主點頭之後對腳手架開 issue 或送 PR。\n")
+    return out
+
+
 def finish(factory: Path, conf, state, outcomes, job, prefix):
     """起一個工人，等它結束，判斷它怎麼結束的。並行時好幾個同時跑，寫檔要上鎖。"""
     number, skill, sig, argv, cwd, tree, rework = job
@@ -1225,6 +1326,8 @@ def finish(factory: Path, conf, state, outcomes, job, prefix):
                 save_state(factory, state)
     if sent_back:
         result = "no-commit"
+    if result != "limit":
+        collect_feedback(factory, skill, number, result, code, tail, blocked)
     with WRITE_LOCK:
         outcomes[key] = {"signature": sig, "skill": skill, "result": result,
                          "exit": code, "blocked": len(blocked), "at": at}
@@ -1586,6 +1689,8 @@ def run_monitor(factory: Path, conf, outcomes, worker):
         print(f"       工人{'失敗了' if result == 'failed' else '沒有寫進帳本'}（結束碼 {code}）。最後的輸出：")
         for line in tail[-10:]:
             print(f"       │ {line}")
+    if result != "limit":
+        collect_feedback(factory, "fac-monitor", None, result, code, tail, blocked)
     at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     outcomes[MONITOR_KEY] = {"skill": "fac-monitor", "result": result, "exit": code,
                              "blocked": len(blocked), "at": at, "day": day}
@@ -1611,7 +1716,8 @@ def remind_improve(factory: Path, conf, outcomes):
             "外迴圈要你點頭才改檔案，所以派工不替你起它。在對話裡一份一份跑：\n\n"
             f"{names}\n\n"
             "每一份撈訊號、提案，一次最多兩條。沒有值得提的就說沒有。跑完關掉這一筆。\n\n"
-            f"下一次提醒是 {every} 天後，或帳本多一列之後的 {every} 天，取晚的。")
+            f"下一次提醒是 {every} 天後，或帳本多一列之後的 {every} 天，取晚的。\n"
+            + feedback_summary(factory))
     tmp = factory / ".factory" / "tmp"
     tmp.mkdir(parents=True, exist_ok=True)
     path = tmp / "dispatch-improve.md"

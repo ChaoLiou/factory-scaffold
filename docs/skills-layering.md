@@ -193,6 +193,7 @@ flowchart LR
 | `.factory/gh-events.py` | 整個檔案 | 監控站唯一拿得到的 GitHub。它只印結構化欄位，改了就等於讓字進得來 |
 | `.factory/ci.py`、`.github/workflows/factory-checks.yml` | 整個檔案 | CI 骨架。「要擋什麼」是共用的，「怎麼擋」在工廠自己的 `checks.json`。改了骨架就等於改了 CI 擋不擋 |
 | `.factory/trace.py` | 整個檔案 | 把動作紀錄轉成 span。skill 讀的格式定死，轉換每座各寫一份格式就分岔 |
+| `.factory/trace-stats.py` | 整個檔案 | 監控站唯一算得了數的工具。照 `monitor.outliers` 算中位數與離群，只印數字。改了就等於改了離群怎麼判 |
 | `CLAUDE.md`、`CONTEXT.md` | **只算標記之間** | 混合檔案。標記外面本來就是那座工廠自己的 |
 
 **第一列那個陷阱是實作的時候才發現的。** 共用 skill 檔裡也有界線標記，所以一開始它們被當成混合檔案算 —— 然後在檔尾加一行就偵測不到。

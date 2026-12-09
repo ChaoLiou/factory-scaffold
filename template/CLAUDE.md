@@ -72,6 +72,8 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 類型標籤四個，不是狀態，貼上去不撕：`fac-kind-bug`、`fac-kind-feature`、`fac-kind-copy`、`fac-kind-chore`。
 
+格標籤四個，也不是狀態，一筆只帶一個：`fac-sev-normal`（好撤銷 × 小範圍）、`fac-sev-notice`（好撤銷 × 大範圍）、`fac-sev-important`（難撤銷 × 小範圍）、`fac-sev-major`（難撤銷 × 大範圍）。分辨站貼，審查站判的格不一樣就改掉。
+
 上線之後關掉任務。沒有 `fac-shipped` —— 關掉任務本身就是那個狀態。
 
 ### 廠主點名一站
@@ -212,7 +214,9 @@ python3 .factory/dispatch.py run --only <任務編號>
 3. **一次性的事丟掉。** typo、手滑、外部服務壞掉都不是工廠問題。
 4. 零件改動與 `docs/factory-log.md` 那一列必須在同一個 commit 裡。
 
-訊號從哪來：廠主自己動手的 commit、工人在 PR 寫的「工廠回饋」、卡住問過什麼、廠主改掉的審查評論，以及**每一輪的動作紀錄**。
+訊號從哪來：廠主自己動手的 commit、`.factory/feedback.json` 裡的「工廠回饋」、卡住問過什麼、廠主改掉的審查評論，以及**每一輪的動作紀錄**。
+
+「工廠回饋」是八站的工人在最後的輸出寫的，派工收進那個檔案，同一件事合成一條並記次數。**兩次以上的才是訊號。**問題在共用零件的，你點頭之後對腳手架開 issue。
 
 ## 動作紀錄
 
