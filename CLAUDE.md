@@ -579,6 +579,7 @@ factory-scaffold/
       gh-events.py              ✓ 監控站唯一拿得到的 GitHub。只印結構化欄位。整檔共用
       ci.py                     ✓ 合併前檢查。跑 checks.json。整檔共用
       trace.py                  ✓ 動作紀錄轉成 span。整檔共用
+      trace-stats.py            ✓ 監控站算中位數與離群。只印數字。整檔共用
       run-worker.sh             ✓ 起一個工人。**這座工廠自己的**，不是共用層
       worker/                   ✓ 工人的映像與動作紀錄。這座工廠自己的
     .github/workflows/
