@@ -1035,7 +1035,7 @@ GitHub 的 merge queue 解這件事，但兩個前提：
 | repo 屬於組織 | merge queue 只開放給組織擁有的 repo |
 | required check 要對 `merge_group` 回報 | 隊列裡的 commit 只觸發這個事件。`factory-checks.yml` 已經有它 |
 
-開了之後，合併的人用 `gh pr merge` 就是排進隊列。上線站「合併要晚於證據」照樣成立：隊列合併的時間仍然晚於證據。
+開了之後，合併的人在 PR 上按「Merge when ready」就是排進隊列。`gh pr merge` 會改走 auto-merge，repo 沒開 auto-merge 就失敗。上線站「合併要晚於證據」照樣成立：隊列合併的時間仍然晚於證據。
 
 **開 queue 的步驟。** 腳手架不替廠主開 —— 它改的是預設分支的規則。廠主在 GitHub 的設定裡開，或同意由 Claude 用 `gh api` 建：
 
@@ -1107,7 +1107,7 @@ GitHub 的 merge queue 解這件事，但兩個前提：
 |---|---|
 | 派工讀預設分支的 ruleset，有 `merge_queue` 才走這條。讀不到當成沒開 | 沒開 queue 的 repo 照上面一筆一筆跟上 |
 | 送進隊列之前五件照樣全查。風險說明與證據要對**送進去的那個 head** | 隊列在 merge group 上合出來的 commit 不是 PR 的 head，不拿它比。多出來的只有 base 上已經過了關卡的東西，而 merge group 上的 CI 照樣要綠 |
-| `gh pr merge` 不帶合併方式 | 合併方式由隊列的設定決定。`merge_method` 只在沒開 queue 時用 |
+| 用 GraphQL 的 `enqueuePullRequest` 送，不用 `gh pr merge` | 有 queue 的 repo `gh pr merge` 一律走 auto-merge，repo 沒開 auto-merge 就被拒。合併方式由隊列的設定決定，`merge_method` 只在沒開 queue 時用 |
 | PR 在隊列裡就等，不當成失敗或停下來 | 也不再排一次，不派上線站。隊列合併之後 PR 變成 `MERGED`，照常派 |
 | 排進去過、現在不在隊列裡、也沒合併，就停 | 隊列退回了：merge group 上的 CI 沒過，或有人移出隊列。照停下來的規則在任務上留言。推了新的 commit，head 不一樣，審查與驗證照常重跑之後再排 |
 
