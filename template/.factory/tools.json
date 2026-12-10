@@ -32,6 +32,7 @@
         "Edit(specs/**)",
         "Edit(.factory/tmp/**)",
         "Bash(gh issue:*)",
+        "Bash(gh label list:*)",
         "Bash(.factory/push-spec.sh:*)"
       ],
       "why": "它只寫 specs/<feature>/ 底下那四個檔案與 ui/ 的畫面方案。刪淘汰的方案也走 push-spec.sh --remove，只刪得了 ui/ 底下，不給 rm（腳手架 #48）。寫完一道就 commit 並 push 到 spec/<任務編號>，讓 GitHub 是唯一的真相。派工替它開一個停在那條分支的 worktree，它不碰預設分支（腳手架 #172）。**它拿不到裸的 git** —— 只拿得到 .factory/push-spec.sh，那支只 commit specs/<feature>/。給 Bash(git commit:*) 的話 git commit -a 會把別的檔案一起帶上去。2026-12-02 實測：寫 src/、改 push-spec.sh、git push、git add、bash 包一層、&& 串接都被拒。開子任務用 gh issue create --parent --blocked-by，Bash(gh issue:*) 已經涵蓋，不用 gh api。它不讀 PR 狀態：能不能開工交給派工看 blocked-by。push-spec.sh 不推改了 approved 的版本；代設核准的 .factory/approve-spec.sh 刻意不給它（腳手架 #52）"
