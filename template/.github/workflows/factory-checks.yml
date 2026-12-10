@@ -20,7 +20,13 @@ on:
   #
   # 另外兩處是工人的映像：改了它們，在預設分支上建一次，快取才給之後的每一個 PR 用（腳手架 #126）。
   # PR 讀得到預設分支的快取，讀不到別的 PR 的。
+  #
+  # 隊列的 merge group 也是一個分支（gh-readonly-queue/...），推上去同樣觸發 push。
+  # 它的 job 被下面的 if 跳過，卻先佔了同一個 concurrency group，把 merge_group 那一份取消掉，
+  # PR 以 failed_checks 被踢出隊列（factory-console #537，腳手架 #168）。所以排除那些分支。
   push:
+    branches-ignore:
+      - "gh-readonly-queue/**"
     paths:
       - "specs/**"
       - "docs/factory-log.md"
@@ -32,8 +38,9 @@ on:
 permissions:
   contents: read
 
+# group 帶事件名：不同事件對同一個 ref 不互相取消（腳手架 #168）。同一個事件的新一輪照舊取消舊的。
 concurrency:
-  group: factory-checks-${{ github.ref }}
+  group: factory-checks-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
