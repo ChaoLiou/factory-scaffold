@@ -124,6 +124,19 @@ description: 分辨站。讀一筆新任務，判斷它是什麼、該不該做�
 
 `gh label list` 找不到那個標籤就不貼，在路線說明寫「格標籤不存在，沒貼」。**不要建標籤** —— 它是第 2 站的事（腳手架 #136）。
 
+### 3.2.2 格高而關卡設定太鬆，建議改嚴
+
+判完格，看這一筆照哪一份關卡設定跑（腳手架 #188）。依序：任務自己的 `fac-gate-<套餐>` 標籤、母任務的、`.factory/factory.json` 的 `dispatch.gates`。沒有 `dispatch.gates` 的工廠，規格三道與合併都停。
+
+| 格 | 設定裡有這幾格是自動 | 路線說明寫 |
+|---|---|---|
+| 難撤銷（`fac-sev-important`、`fac-sev-major`） | 規格三道裡任何一道，或合併 | 「建議這一筆貼 `fac-gate-engineer`：難撤銷，而 <哪幾格> 現在不停」 |
+| 其他 | — | 不寫 |
+
+**你只建議，不貼 `fac-gate-*`，也不改 `factory.json`。** 改嚴改鬆都是廠主的決定。你上面沒有人，替他改鬆是拿掉關卡，替他改嚴是你判的格說了算 —— 而格會被審查站改掉。
+
+難撤銷 × 大範圍的合併本來就照樣停，派工不替他合併。建議的是前面那幾道：規格寫錯的話，停在合併時才看到已經做完了。
+
 ### 3.3 判該不該做
 
 照 `SPEC.md` 的「不做的事」那一節比對。
@@ -272,7 +285,8 @@ description: 分辨站。讀一筆新任務，判斷它是什麼、該不該做�
 | `fac-needs-decision` | `fac-triage` 或 `fac-wont-do` | 廠主決定 |
 | `fac-ready` | `fac-in-pr` | 實作站 |
 | `fac-in-pr` | `fac-review-clean` 或 `fac-review-flagged` | 審查站 |
-| `fac-review-clean`、`fac-review-flagged` | `fac-evidence` | 驗證站 |
+| `fac-review-clean`、`fac-review-flagged` | `fac-review-ok`。關卡設定的審查格是停的時候 | 廠主 |
+| `fac-review-clean`、`fac-review-flagged`、`fac-review-ok` | `fac-evidence` | 驗證站 |
 | `fac-evidence` | 關掉任務 | 上線站 |
 | `fac-wont-do` | 停 | — |
 

@@ -41,8 +41,9 @@ DISPATCH = {
     "fac-needs-spec": ("fac-spec", "要連 specs/<feature>/spec.json 一起讀"),
     "fac-ready": ("fac-implement", "跑在隔離的 worktree"),
     "fac-in-pr": ("fac-review", "跑在乾淨 session"),
-    "fac-review-clean": ("fac-verify", ""),
-    "fac-review-flagged": ("fac-verify", ""),
+    "fac-review-clean": ("fac-verify", "關卡設定的審查格是 stop 就不派，等廠主換成 fac-review-ok"),
+    "fac-review-flagged": ("fac-verify", "關卡設定的審查格是 stop 就不派，等廠主換成 fac-review-ok"),
+    "fac-review-ok": ("fac-verify", "廠主看過風險說明"),
     "fac-needs-info": (None, "待補充"),
     "fac-needs-decision": (None, "待裁決"),
     "fac-evidence": (None, "待核准：看證據，然後合併或退回"),
@@ -154,6 +155,29 @@ IMPROVE_TITLE = "派工提醒：外迴圈到期"
 # autopilot：廠主看過嚴重性之後，讓派工替他過關卡（腳手架 2026-12-08）。
 # 設定在 factory.json 的 dispatch.autopilot。沒有廠主原話就不生效。
 AUTOPILOT_KEY = "autopilot"
+
+# 關卡設定（腳手架 #188）：人要介入的五格，每一格停或自動。套餐是預先填好的組合。
+# 設定在 factory.json 的 dispatch.gates。單一任務用 fac-gate-<套餐> 標籤蓋過，子任務沿用母任務的。
+# 不給關的不在這五格裡：fac-needs-info、fac-needs-decision、工人失敗或停下來、難撤銷 × 大範圍。
+GATE_CELLS = ("requirements", "design", "tasks", "review", "merge")
+GATE_NAMES = {"requirements": "規格 requirements", "design": "規格 design", "tasks": "規格 tasks",
+              "review": "審查：看風險說明", "merge": "驗證：看證據後合併"}
+PRESETS = {
+    "engineer": {"requirements": "stop", "design": "stop", "tasks": "stop", "review": "stop", "merge": "stop"},
+    "pm": {"requirements": "stop", "design": "auto", "tasks": "auto", "review": "auto", "merge": "stop"},
+    "public": {"requirements": "auto", "design": "auto", "tasks": "auto", "review": "auto", "merge": "stop"},
+    "autopilot": {"requirements": "auto", "design": "auto", "tasks": "auto", "review": "auto", "merge": "auto"},
+}
+# 沒有 dispatch.gates 的工廠照升級前的行為：規格三道停、審查不停、合併停。
+LEGACY_DEFAULT = {**PRESETS["engineer"], "review": "auto"}
+GATE_LABEL = "fac-gate-"
+# 審查那一格停的時候，廠主看完風險說明把 fac-review-* 換成這個，派工才派驗證站。
+REVIEW_OK = "fac-review-ok"
+REVIEW_LABELS = {"fac-review-clean", "fac-review-flagged"}
+# 這一輪 plan 看到的開著的任務與它們的標籤。找母任務的套餐標籤時先查這裡，不多花一次 GitHub。
+_OPEN_LABELS = {}
+# 母任務是誰不會變，一個行程只問一次。
+_PARENT_CACHE = {}
 # 審查站風險說明的第一行（fac-review 第 5 節）。右下角那一格 autopilot 照樣停。
 QUADRANT_RE = re.compile(r"落在哪一格：\s*(好撤銷|難撤銷)\s*[×xX]\s*(小範圍|大範圍)")
 RISK_HEAD = "## 風險說明 —"
@@ -280,6 +304,8 @@ def plan(factory: Path):
         factory,
     )
     jobs = []
+    _OPEN_LABELS.clear()
+    _OPEN_LABELS.update({i["number"]: [l["name"] for l in i["labels"]] for i in issues})
     for issue in issues:
         label = status_label([l["name"] for l in issue["labels"]])
         if label and label.startswith("衝突:"):
@@ -297,11 +323,180 @@ def load_factory(factory: Path):
     if not path.is_file():
         die(f"找不到 {FACTORY_FILE}。那一份宣告「這座工廠怎麼跑」，少了它派不了工。")
     d = json.loads(path.read_text(encoding="utf-8"))
-    cmd = (d.get("worker") or {}).get("command") or ""
-    if not cmd or cmd.startswith("{{"):
-        die("factory.json 的 worker.command 還沒填。\n"
+    problem = conf_problem(d)
+    if problem:
+        die(f"factory.json {problem}\n"
             "建廠第 4 站該填它。見腳手架的 docs/factory-setup.md 第 3 節的驗收清單。")
     return d
+
+
+def conf_problem(d):
+    """宣告哪裡壞了。好的回 None。"""
+    if not isinstance(d, dict):
+        return "不是一個 JSON 物件"
+    cmd = (d.get("worker") or {}).get("command") or ""
+    if not cmd or cmd.startswith("{{"):
+        return "的 worker.command 還沒填"
+    _, problem = gate_default(d)
+    return problem
+
+
+def reload_conf(factory: Path, last):
+    """每次重排前重讀 factory.json，設定改了不用重啟（腳手架 #188）。
+
+    讀 fetch 下來的預設分支那一份：主 checkout 有工人時這一輪不 pull，本機的可能是舊的。
+    本機那一份有沒 commit 的改動，就用本機的 —— 那是廠主正在改。
+    讀到壞掉的設定，沿用上一份好的並印出來，不整座停掉。已經在跑的工人不受影響。"""
+    path = factory / FACTORY_FILE
+    where = "本機"
+    text = None
+    if not git(["diff", "--quiet", "HEAD", "--", FACTORY_FILE], factory, check=False).returncode:
+        shown = git(["show", f"origin/{default_branch(factory)}:{FACTORY_FILE}"], factory, check=False)
+        if shown.returncode == 0:
+            text, where = shown.stdout, f"origin/{default_branch(factory)}"
+    if text is None:
+        try:
+            text = path.read_text(encoding="utf-8")
+        except OSError as e:
+            print(f"設定   讀不到 {FACTORY_FILE}（{e}），沿用上一份")
+            return last
+    try:
+        d = json.loads(text)
+    except ValueError as e:
+        problem = f"不是合法的 JSON（{e}）"
+    else:
+        problem = conf_problem(d)
+    if problem:
+        if _CONF_SEEN.get("bad") != problem:
+            print(f"設定   {where} 的 factory.json {problem}。沿用上一份好的")
+        _CONF_SEEN["bad"] = problem
+        return last
+    _CONF_SEEN.pop("bad", None)
+    summary = gate_summary(d)
+    if _CONF_SEEN.get("gates") != summary:
+        if "gates" in _CONF_SEEN:
+            print(f"設定   關卡設定換了（{where}）：{summary}")
+        _CONF_SEEN["gates"] = summary
+    return d
+
+
+_CONF_SEEN = {}
+
+
+def gate_default(conf):
+    """整座工廠的預設：回 ({格: stop|auto, preset, source, quote, merge_method}, 問題)。
+
+    沒有 dispatch.gates 的工廠照升級前的行為（腳手架 #188）：
+    舊的 dispatch.autopilot 開著而且有原話、範圍是整座工廠，就是 autopilot；
+    範圍是標籤的，帶那些標籤的任務是 autopilot，見 legacy_labels。其他照 LEGACY_DEFAULT。"""
+    disp = conf.get("dispatch") or {}
+    g = disp.get("gates")
+    legacy = disp.get(AUTOPILOT_KEY) or {}
+    method = legacy.get("merge_method", "merge")
+    if g is None:
+        ap, _ = autopilot(conf)
+        if ap and ap.get("when", "all") == "all":
+            quote, source = autopilot_source(ap)
+            return {**PRESETS["autopilot"], "preset": "autopilot", "source": source, "quote": quote,
+                    "merge_method": method}, None
+        return {**LEGACY_DEFAULT, "preset": "engineer（審查不停）", "source": "沒有 dispatch.gates，照升級前的行為",
+                "quote": "", "merge_method": method}, None
+    if not isinstance(g, dict):
+        return None, "的 dispatch.gates 要是一個物件"
+    preset = g.get("preset", "engineer")
+    if preset not in PRESETS:
+        return None, f"的 dispatch.gates.preset 是 {preset}，只認 {'、'.join(PRESETS)}"
+    cells = dict(PRESETS[preset])
+    custom = []
+    for cell in GATE_CELLS:
+        if cell in g:
+            if g[cell] not in ("stop", "auto"):
+                return None, f"的 dispatch.gates.{cell} 是 {g[cell]}，只認 stop、auto"
+            if g[cell] != cells[cell]:
+                custom.append(cell)
+            cells[cell] = g[cell]
+    method = g.get("merge_method", method)
+    name = preset + ("（自訂 " + "、".join(custom) + "）" if custom else "")
+    return {**cells, "preset": name, "source": "factory.json 的 dispatch.gates", "quote": "",
+            "merge_method": method}, None
+
+
+def gate_summary(conf):
+    d, problem = gate_default(conf)
+    if problem:
+        return problem
+    auto = [GATE_NAMES[c] for c in GATE_CELLS if d[c] == "auto"]
+    return f"預設套餐 {d['preset']}，自動的格：{'、'.join(auto) or '沒有'}"
+
+
+def legacy_labels(conf):
+    """舊的 dispatch.autopilot.when 是 {"labels": [...]} 的話，回那些標籤。沒有 dispatch.gates 才看它。"""
+    disp = conf.get("dispatch") or {}
+    if disp.get("gates") is not None:
+        return set()
+    ap, _ = autopilot(conf)
+    when = (ap or {}).get("when", "all")
+    return set(when.get("labels") or []) if isinstance(when, dict) else set()
+
+
+def labels_of(factory: Path, number):
+    """一筆任務的標籤。開著的從這一輪的 plan 拿，關了的才問 GitHub。讀不到回 None。"""
+    n = int(number)
+    if n in _OPEN_LABELS:
+        return _OPEN_LABELS[n]
+    done = subprocess.run(["gh", "issue", "view", str(n), "--json", "labels", "--jq", "[.labels[].name]"],
+                          cwd=factory, capture_output=True, text=True)
+    if done.returncode != 0:
+        return None
+    return json.loads(done.stdout or "[]")
+
+
+def preset_label(labels):
+    """任務上的 fac-gate-<套餐>。兩個以上當成沒有 —— 不猜。"""
+    found = [l[len(GATE_LABEL):] for l in labels or [] if l.startswith(GATE_LABEL)]
+    found = [p for p in found if p in PRESETS]
+    return found[0] if len(found) == 1 else None
+
+
+def gates_for(factory: Path, conf, number: int, labels):
+    """這一筆任務的五格（腳手架 #188）。依序：自己的 fac-gate-* 標籤、母任務的、整座工廠的預設。
+
+    母任務只在有人用得到時才問：開著的任務沒有一筆帶 fac-gate-*、也沒有舊的標籤範圍，就不問 GitHub。"""
+    base, _ = gate_default(conf)
+    base = base or {**LEGACY_DEFAULT, "preset": "engineer", "source": "", "quote": "", "merge_method": "merge"}
+    old = legacy_labels(conf)
+
+    def from_labels(ls, who):
+        p = preset_label(ls)
+        if p:
+            return {**base, **PRESETS[p], "preset": p, "source": f"{who}的標籤 {GATE_LABEL}{p}", "quote": ""}
+        if old & set(ls or []):
+            ap, _ = autopilot(conf)
+            quote, source = autopilot_source(ap)
+            return {**base, **PRESETS["autopilot"], "preset": "autopilot", "source": source, "quote": quote}
+        return None
+
+    own = from_labels(labels, f"任務 #{number} ")
+    if own:
+        return own
+    anyone = old or any(preset_label(ls) for ls in _OPEN_LABELS.values())
+    if not anyone:
+        return base
+    key = str(number)
+    if key not in _PARENT_CACHE:
+        got = subprocess.run(
+            ["gh", "issue", "view", key, "--json", "parent", "--jq", ".parent.number // empty"],
+            cwd=factory, capture_output=True, text=True)
+        if got.returncode != 0:
+            # 讀不到就照預設，不記下來，下一次重排再問。照預設比猜一個套餐安全：預設是廠主選的。
+            return base
+        _PARENT_CACHE[key] = got.stdout.strip()
+    parent = _PARENT_CACHE[key]
+    if parent:
+        got = from_labels(labels_of(factory, parent), f"母任務 #{parent} ")
+        if got:
+            return got
+    return base
 
 
 def worker_argv(template: str, skill: str, task: int):
@@ -939,7 +1134,7 @@ def autopilot_unticked(factory: Path, outcomes, held, number: int, d):
 
 
 def write_autopilot_note(tree: Path, ap):
-    """autopilot 對這一筆生效就放 AUTOPILOT_FILE，不生效就拿掉 —— worktree 會留到下一輪（腳手架 #167）。"""
+    """合併那一格自動（autopilot 套餐，或自訂）就放 AUTOPILOT_FILE，不是就拿掉 —— worktree 會留到下一輪（腳手架 #167、#188）。"""
     path = tree / AUTOPILOT_FILE
     if ap is None:
         path.unlink(missing_ok=True)
@@ -948,9 +1143,9 @@ def write_autopilot_note(tree: Path, ap):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(
         "# autopilot 對這一筆生效\n\n"
-        "派工寫的。規格三道是預先核准的，廠主沒有逐道看過。"
+        "派工寫的。這一筆的合併由派工做，驗證關卡上沒有人；規格也可能沒有人逐道看過。"
         "規格跟 code 對不上、而你有一個建議的選項時，照 fac-implement 3.1.3 做，不停下來。\n\n"
-        f"廠主原話：{quote}\n\n出處：{source}\n", encoding="utf-8")
+        f"廠主原話：{quote or '沒有。關卡設定的紀錄是改它的那個 commit'}\n\n出處：{source}\n", encoding="utf-8")
     print(f"       autopilot 生效，寫了 {AUTOPILOT_FILE}")
 
 
@@ -1286,29 +1481,6 @@ def autopilot(conf):
     return a, None
 
 
-def autopilot_covers(factory: Path, ap, number: int, labels):
-    """這筆任務在不在 autopilot 的範圍裡。條件看任務自己的標籤，沒有就看它的父任務 ——
-    規格站拆出的子任務不帶廠主貼在原任務上的標籤。"""
-    if ap is None:
-        return False
-    when = ap.get("when", "all")
-    if when == "all":
-        return True
-    want = set(when.get("labels") or [])
-    if want & set(labels):
-        return True
-    parent = parent_of(factory, number)
-    if not parent:
-        return False
-    done = subprocess.run(
-        ["gh", "issue", "view", parent, "--json", "labels", "--jq", "[.labels[].name]"],
-        cwd=factory, capture_output=True, text=True,
-    )
-    if done.returncode != 0:
-        return False
-    return bool(want & set(json.loads(done.stdout or "[]")))
-
-
 def parent_of(factory: Path, number: int):
     """掛在哪一筆底下（GitHub 的 sub-issue）。沒有或讀不到回空字串。"""
     done = subprocess.run(
@@ -1439,24 +1611,40 @@ def autopilot_ci_red(factory: Path, outcomes, held, number: int, d, bad):
 
 
 def autopilot_source(ap):
-    c = ap.get("confirmed") or {}
-    return c.get("quote", "").strip(), f"factory.json 的 dispatch.autopilot（{c.get('source', '').strip() or '出處沒寫'}）"
+    """(原話, 出處)。舊的 dispatch.autopilot 有 confirmed；關卡設定（腳手架 #188）沒有原話，紀錄是那個 commit。"""
+    if "confirmed" in ap:
+        c = ap.get("confirmed") or {}
+        return c.get("quote", "").strip(), f"factory.json 的 dispatch.autopilot（{c.get('source', '').strip() or '出處沒寫'}）"
+    return (ap.get("quote") or "").strip(), ap.get("source") or "關卡設定"
 
 
-def autopilot_preapprove(factory: Path, ap, number: int):
-    """規格的三道由 autopilot 預先核准。走 approve-spec.sh，跟廠主自己預先核准同一條路，
-    所以 spec.json 的 preapproved 與任務上的留言一樣都有，只是出處寫 autopilot。"""
+def spec_auto_stage(g, waiting):
+    """規格的這一道派工能不能替廠主核准。回要給 approve-spec.sh 的道，不能回 None（腳手架 #188）。
+
+    這一道與後面每一道都自動，就走預先核准（all）：規格站之後一路寫完，不在每一道之間停一次。
+    只有這一道自動，就只核准這一道。"""
+    if g.get(waiting) != "auto":
+        return None
+    rest = SPEC_STAGES[SPEC_STAGES.index(waiting):]
+    return "all" if all(g.get(s) == "auto" for s in rest) else waiting
+
+
+def autopilot_preapprove(factory: Path, g, number: int, stage: str):
+    """規格的關卡由派工照關卡設定核准。走 approve-spec.sh，跟廠主自己核准同一條路，
+    所以 spec.json 與任務上的留言一樣都有紀錄，只是出處寫關卡設定。"""
     loc = spec_locate(factory, number)
     if loc is None:
         return False
-    quote, source = autopilot_source(ap)
+    quote, source = autopilot_source(g)
+    # approve-spec.sh 一定要一句原話。關卡設定沒有原話：照實寫它不是原話，出處指向設定（腳手架 #188）。
+    quote = quote or f"（不是原話）關卡設定：套餐 {g.get('preset', '')}，這一道自動"
     done = subprocess.run(
-        [str(factory / ".factory" / "approve-spec.sh"), loc[1], "all",
+        [str(factory / ".factory" / "approve-spec.sh"), loc[1], stage,
          "--quote", quote, "--source", source],
         cwd=factory, capture_output=True, text=True,
     )
     if done.returncode != 0:
-        print(f"       autopilot 預先核准失敗：{(done.stderr or done.stdout).strip()[-400:]}")
+        print(f"       派工核准規格失敗：{(done.stderr or done.stdout).strip()[-400:]}")
         return False
     return True
 
@@ -1669,10 +1857,11 @@ def autopilot_merge(factory: Path, ap, number: int, outcomes=None):
     if not m:
         return "stop", "風險說明讀不出落在哪一格。判不出來就當右下角"
     if m.groups() == ("難撤銷", "大範圍"):
-        return "stop", "落在難撤銷 × 大範圍。這一格要你逐行讀 diff，autopilot 不合併"
+        return "stop", ("落在難撤銷 × 大範圍。這一格要逐行讀 diff，派工不合併。"
+                        "你不讀 diff 的話，找工程師看過再合併")
     method = ap.get("merge_method", "merge")
     if method not in ("merge", "squash", "rebase"):
-        return "stop", f"dispatch.autopilot.merge_method 是 {method}，只認 merge、squash、rebase"
+        return "stop", f"merge_method 是 {method}，只認 merge、squash、rebase"
     pr = str(d["number"])
     queue = merge_queue_on(factory, d.get("baseRefName") or "main")
     if queue:
@@ -1720,8 +1909,10 @@ def autopilot_merge(factory: Path, ap, number: int, outcomes=None):
          f"那一段沒有人看過證據；CI 對 `{head}` 全綠")
     body = (f"派工：autopilot {'把' if queued else '合併了'} `{head}`{'排進 merge queue' if queued else ''}。\n\n"
             f"| | |\n|---|---|\n| 落在哪一格 | {cell} |\n| CI | 全綠 |\n"
-            f"| 證據 | {seen_note} |\n| 廠主原話 | {quote} |\n| 出處 | {source} |\n\n"
-            "這一筆沒有人在驗證關卡上看過。要停掉 autopilot，把 factory.json 的 dispatch.autopilot.enabled 改成 false。")
+            f"| 證據 | {seen_note} |\n| 廠主原話 | {quote or '沒有。關卡設定的紀錄是改它的那個 commit'} |\n"
+            f"| 出處 | {source} |\n\n"
+            "這一筆沒有人在驗證關卡上看過。要讓它停下來，把關卡設定的 merge 改成 stop，"
+            f"或在任務貼 `{GATE_LABEL}engineer`。")
     tmp = factory / ".factory" / "tmp"
     tmp.mkdir(parents=True, exist_ok=True)
     path = tmp / f"autopilot-{number}.md"
@@ -2102,18 +2293,19 @@ def main(argv):
     state = load_state(factory)
     outcomes = load_json(factory, OUTCOME_FILE)
     worker = os.environ.get("FAC_WORKER_CMD") or conf["worker"]["command"]
-    ap, ap_problem = autopilot(conf)
-    if ap_problem:
+    _, ap_problem = autopilot(conf)
+    if ap_problem and (conf.get("dispatch") or {}).get("gates") is None:
         print(f"autopilot {ap_problem}")
-    elif ap:
-        print(f"autopilot 開著，範圍：{'整座工廠' if ap.get('when', 'all') == 'all' else '、'.join(ap['when']['labels'])}。"
-              "規格預先核准、證據貼上就合併。右下角、待補充、待裁決的照樣停")
+    print(f"關卡   {gate_summary(conf)}。單一任務用 {GATE_LABEL}<套餐> 蓋過。"
+          "待補充、待裁決、工人停下來、難撤銷 × 大範圍照樣停")
+    _CONF_SEEN["gates"] = gate_summary(conf)
 
     # 接力（腳手架 #128）。以前一輪是一道柵欄：先把主 checkout 上的站一個一個跑完，
     # 再並行跑一批，等整批結束才重排。先做完的那一筆要陪最慢的那一筆等。
     # 現在一個工人結束就重排，空出的位子馬上補。還是同一個行程、同一把鎖，狀態檔只有它寫。
     # plan 只看一次。--only 是廠主點名一站：起那一個工人，等它結束，不重排。
-    pool = ThreadPoolExecutor(max_workers=parallel_of(conf) + 1) if action == "run" else None
+    # 執行緒數不照 dispatch.parallel 定：它隨時會改（腳手架 #188）。同時跑幾個由 one_round 自己數。
+    pool = ThreadPoolExecutor(max_workers=MAX_STARTS + 1) if action == "run" else None
     running = {}
     results = []
     starts = 0
@@ -2129,6 +2321,10 @@ def main(argv):
             main_busy = [f"#{job[0]} {job[1]}" for job in running.values() if job[1] not in PARALLEL_OK]
             synced = sync(factory, pull=(action == "run" and not main_busy),
                           busy="、".join(main_busy) if action == "run" else "")
+            if action == "run":
+                # 設定改了，下一次排任務就用新的，不用重啟（腳手架 #188）。
+                conf = reload_conf(factory, conf)
+                worker = os.environ.get("FAC_WORKER_CMD") or conf["worker"]["command"]
             if action == "run" and not stale and code_hash() != code:
                 stale = True
                 print("\n接力   dispatch.py 換了新版。不再派新的工人，手上的結束之後換成新程式")
@@ -2169,7 +2365,7 @@ def main(argv):
                 print("沒有開著的任務。")
             halted = "limit" in results or starts >= MAX_STARTS or (only is not None and not first)
             if jobs and not halted:
-                starts += one_round(factory, conf, action, jobs, state, outcomes, worker, ap, synced,
+                starts += one_round(factory, conf, action, jobs, state, outcomes, worker, synced,
                                     pool=pool, running=running)
             first = False
             if not running:
@@ -2242,7 +2438,37 @@ def parallel_of(conf):
     return max(1, int((conf.get("dispatch") or {}).get("parallel", 1) or 1))
 
 
-def one_round(factory: Path, conf, action, jobs, state, outcomes, worker, ap=None, synced=True,
+def engineer_note(factory: Path, outcomes, number: int):
+    """合併那一格停、而套餐不是工程師：風險說明落在右下角，就在任務上說一次「找工程師看」（腳手架 #188）。
+
+    難撤銷 × 大範圍要逐行讀 diff，沒有例外。PM 與一般人讀不了，所以要說出來，不是讓他照常按合併。
+    一筆只說一次，說過就不再讀 PR —— cron 每幾分鐘看一次。"""
+    held = outcomes.setdefault(AUTOPILOT_KEY, {})
+    key = str(number)
+    if (held.get(key) or {}).get("engineer"):
+        return
+    done = subprocess.run(["gh", "pr", "view", f"task/{number}", "--json", "comments"],
+                          cwd=factory, capture_output=True, text=True)
+    if done.returncode != 0:
+        return
+    bodies = [c.get("body") or "" for c in json.loads(done.stdout).get("comments") or []]
+    risk = next((b for b in reversed(bodies) if b.startswith(RISK_HEAD)), "")
+    m = QUADRANT_RE.search(risk)
+    if not risk or (m and m.groups() != ("難撤銷", "大範圍")):
+        return
+    tmp = factory / ".factory" / "tmp"
+    tmp.mkdir(parents=True, exist_ok=True)
+    path = tmp / f"engineer-{number}.md"
+    path.write_text("派工：**這一筆要找工程師看過再合併。**\n\n"
+                    + ("風險說明落在難撤銷 × 大範圍。" if m else "風險說明讀不出落在哪一格，當成難撤銷 × 大範圍。")
+                    + "這一格要有人逐行讀 diff，沒有例外。合併之後很難撤銷，而且影響很多人。\n", encoding="utf-8")
+    if subprocess.run(["gh", "issue", "comment", key, "--body-file", str(path)],
+                      cwd=factory, capture_output=True, text=True).returncode == 0:
+        held.setdefault(key, {})["engineer"] = True
+        save_json(factory, OUTCOME_FILE, outcomes)
+
+
+def one_round(factory: Path, conf, action, jobs, state, outcomes, worker, synced=True,
               pool=None, running=None):
     """照標籤看過一遍，該起的工人丟進 pool，不等它們結束。回起了幾個。
 
@@ -2258,14 +2484,30 @@ def one_round(factory: Path, conf, action, jobs, state, outcomes, worker, ap=Non
     for number, label, skill, note, labels in jobs:
         key = str(number)
         ship = False
+        g = None
+        if label in REVIEW_LABELS:
+            g = gates_for(factory, conf, number, labels)
+            if g["review"] == "stop":
+                # 審查那一格停（腳手架 #188）：廠主看完風險說明換成 fac-review-ok，派工才派驗證站。
+                print(f"#{number:<5} {label:22} 不派工。待看風險說明（套餐 {g['preset']}）。"
+                      f"看完換成 {REVIEW_OK} 就派驗證站，要改就留言、換回 fac-ready")
+                # 簽名跟派驗證站時的不一樣：之後審查格改成自動，這一筆照樣派得出去。
+                if action == "run" and state.get(key) != f"{label}|{REVIEW_OK}?":
+                    state[key] = f"{label}|{REVIEW_OK}?"
+                    save_state(factory, state)
+                continue
         if label == SHIP_LABEL:
             # 上線站的觸發是「廠主合併了 PR」，不是標籤（腳手架 #110）。
             pr = pr_state(factory, number)
-            if pr == "OPEN" and autopilot_covers(factory, ap, number, labels):
+            g = gates_for(factory, conf, number, labels) if pr == "OPEN" else None
+            if g and g["merge"] == "stop" and action == "run" and not g["preset"].startswith("engineer"):
+                # 套餐不是工程師的廠主讀不了 diff。右下角要找工程師看（腳手架 #188）。
+                engineer_note(factory, outcomes, number)
+            if g and g["merge"] == "auto":
                 if action != "run":
                     note = f"autopilot 會看能不能合併。{note}"
                 else:
-                    verdict, why = autopilot_merge(factory, ap, number, outcomes)
+                    verdict, why = autopilot_merge(factory, g, number, outcomes)
                     if verdict == "merged":
                         print(f"#{number:<5} {label:22} autopilot 合併了 PR（{why}）")
                         pr = "MERGED"
@@ -2293,15 +2535,19 @@ def one_round(factory: Path, conf, action, jobs, state, outcomes, worker, ap=Non
             continue
         spec = spec_for(factory, number) if skill == "fac-spec" else None
         waiting = spec_waiting(spec) if spec else None
-        if waiting and spec.get("hold") and ap:
-            # 規格站要廠主逐條答的那一道（例如偏離原稿，fac-spec 3.4.1）。autopilot 不替他答（腳手架 #120）。
-            print(f"#{number:<5} {label:22} 不派工。待核准 {waiting}：{spec['hold']}。autopilot 不替你答")
+        stage = None
+        if waiting:
+            g = gates_for(factory, conf, number, labels)
+            stage = spec_auto_stage(g, waiting)
+        if waiting and spec.get("hold") and stage:
+            # 規格站要廠主逐條答的那一道（例如偏離原稿，fac-spec 3.4.1）。關卡設定不替他答（腳手架 #120）。
+            print(f"#{number:<5} {label:22} 不派工。待核准 {waiting}：{spec['hold']}。這一道設成自動也不替你答")
             continue
-        if waiting and action == "run" and not spec.get("preapproved") \
-                and autopilot_covers(factory, ap, number, labels):
-            # 規格關卡由 autopilot 預先核准。之後規格站三道一路寫完（fac-spec 6）。
-            print(f"#{number:<5} {label:22} autopilot 預先核准 {waiting} 與後面的每一道")
-            if autopilot_preapprove(factory, ap, number):
+        if stage and action == "run" and not spec.get("preapproved"):
+            # 這一道照關卡設定自動（腳手架 #188）。後面也都自動就預先核准，規格站一路寫完（fac-spec 6）。
+            what = f"{waiting} 與後面的每一道" if stage == "all" else waiting
+            print(f"#{number:<5} {label:22} 照關卡設定（{g['preset']}）核准 {what}")
+            if autopilot_preapprove(factory, g, number, stage):
                 spec = spec_for(factory, number)
                 waiting = spec_waiting(spec) if spec else None
         if waiting:
@@ -2408,7 +2654,8 @@ def one_round(factory: Path, conf, action, jobs, state, outcomes, worker, ap=Non
                 pr = write_rework(factory, tree, number)
                 if pr:
                     rework = (pr, remote_head(factory, number))
-                write_autopilot_note(tree, ap if autopilot_covers(factory, ap, number, labels) else None)
+                g = gates_for(factory, conf, number, labels)
+                write_autopilot_note(tree, g if g["merge"] == "auto" else None)
                 write_block_note(tree, block)
         elif skill in VERIFY_TREE:
             tree = make_verify_tree(factory, conf, number)

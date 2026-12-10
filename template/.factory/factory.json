@@ -28,12 +28,11 @@
     "parallel": 1,
     "limit_cooldown_minutes": 15,
     "github_min_remaining": 500,
-    "autopilot": {
-      "enabled": false,
-      "when": "all",
+    "gates": {
+      "preset": "engineer",
+      "review": "auto",
       "merge_method": "merge",
-      "confirmed": { "quote": "", "source": "", "at": "" },
-      "note": "開了就由派工替廠主過關卡：規格預先核准、證據貼上而 CI 全綠就合併 PR，接著照常上線。when 是 \"all\"（整座工廠）或 {\"labels\": [...]}（任務或它的父任務帶其中一個標籤）。照樣停的：風險說明落在難撤銷 × 大範圍、fac-needs-info、fac-needs-decision、工人失敗或停下來、外迴圈。confirmed.quote 是廠主看過嚴重性之後確認的原話，空的就不生效。見腳手架的 docs/factory.md 5.5.6"
+      "note": "關卡設定：人要介入的五格，每一格 stop（停下來等廠主）或 auto（派工替他過）。五格是 requirements、design、tasks（規格的三道）、review（看風險說明）、merge（看證據後合併）。preset 是套餐，預先填好五格：engineer 全停；pm 只停 requirements 與 merge；public 只停 merge；autopilot 全自動。這裡寫了的格蓋過套餐。範本的預設是 engineer 而審查不停，跟沒有這一格的工廠一樣。單一任務貼 fac-gate-<套餐> 蓋過這裡，子任務沿用母任務的。改了派工下一次排任務就用新的，不用重啟：它讀 fetch 下來的預設分支那一份。改鬆之前先看嚴重性提醒，見工廠的 CLAUDE.md「關卡設定」。不給關的：fac-needs-info、fac-needs-decision、工人失敗或停下來、難撤銷 × 大範圍。merge_method 是沒開 merge queue 時派工合併用的方式。見腳手架的 docs/factory.md 5.5.7"
     },
     "note": "排程不是一個服務。派工看工廠帳本的最後一列，自己算該不該跑監控與外迴圈。parallel 是實作、審查、驗證三站同時最多幾個工人；分辨、規格、上線、監控跑在主 checkout，一次一個。一個工人結束派工就重排，空出的位子馬上補。limit_cooldown_minutes 是撞到用量上限之後幾分鐘內不起任何工人。github_min_remaining 是 GitHub 額度剩下少於多少就不派新的工人，留給進行中的。poll 宣告叫醒派工的是什麼：cron 或 manual。cron 時派工每一輪看 crontab 裡有沒有它，manual 時每一輪結尾提醒 —— 撞到用量上限的那一筆不會自己重派"
   },

@@ -328,7 +328,7 @@ PR 留言的形狀：
 
 ### 7.1 貼完換標籤
 
-留言貼上之後，在**任務**上換狀態標籤：撕 `fac-review-clean` 或 `fac-review-flagged`，貼 `fac-evidence`。
+留言貼上之後，在**任務**上換狀態標籤：撕 `fac-review-clean`、`fac-review-flagged` 或 `fac-review-ok` 裡任務帶的那一個，貼 `fac-evidence`。`fac-review-ok` 是廠主看過風險說明之後換上的（腳手架 #188）。
 
 ```
 gh issue edit <任務編號> --remove-label <原來那一個> --add-label fac-evidence

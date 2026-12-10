@@ -116,7 +116,7 @@ description: 實作站。在隔離的 worktree 裡寫 code，開一個 PR，在�
 
 ### 3.1.3 autopilot 開著，規格跟 code 對不上
 
-**worktree 裡有 `.factory/tmp/autopilot.md` 才看這一節。** 派工在 autopilot 對這一筆生效時放它。沒有那個檔案就照 3.1.2 停下來。
+**worktree 裡有 `.factory/tmp/autopilot.md` 才看這一節。** 派工在這一筆的合併由它做時放它：關卡設定的合併那一格是自動，例如 autopilot 套餐（腳手架 #188）。沒有那個檔案就照 3.1.2 停下來。
 
 autopilot 開著時，規格三道是預先核准的，廠主沒有逐道看過。這時候停下來問「選哪個」，廠主做的事多半只是說「照建議」（腳手架 #167）。所以規格寫的跟 code 對不上、而你有一個建議的選項時，**照建議做，事後寫明**：
 

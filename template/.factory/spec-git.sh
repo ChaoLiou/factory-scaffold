@@ -8,6 +8,7 @@
 #
 # 兩種推法（腳手架 #172）：
 #   預設分支   push-log.sh 推帳本。直推，繞過「要走 PR」，一天一次。
+#   （不經這支）控制台與廠主的 session 推 factory.json 的關卡設定。直推，繞過「要走 PR」（腳手架 #188）。
 #   規格分支   push-spec.sh 與 approve-spec.sh 推規格。推到 spec/<任務編號>，不碰預設分支。
 #              三道核准完（phase 是 implementing 或 done），push-spec.sh 開一個 PR，派工合併。
 #              規格不再直推預設分支：每推一次 merge queue 裡的 PR 就被踢一次，而且每次補跑整套 CI。

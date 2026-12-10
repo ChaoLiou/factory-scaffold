@@ -48,7 +48,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 | 上線 | `fac-ship` | 部署 | — |
 | 監控 | `fac-monitor` | 盯產品有沒有壞、有沒有被用 | — |
 
-三個關卡，其他五站上面沒有人。
+三個關卡，其他五站上面沒有人。關卡停不停看關卡設定，見下面。
 
 ### 標籤就是任務的狀態
 
@@ -68,11 +68,14 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 | `fac-wont-do` | 判斷不該做。任務留著 |
 | `fac-in-pr` | PR 開了 |
 | `fac-review-clean` ／ `fac-review-flagged` | 審查站的產出 |
+| `fac-review-ok` | 廠主看過風險說明。審查格停的時候由廠主換上 |
 | `fac-evidence` | 待核准。證據產出了，等驗證關卡 |
 
 類型標籤四個，不是狀態，貼上去不撕：`fac-kind-bug`、`fac-kind-feature`、`fac-kind-copy`、`fac-kind-chore`。
 
 格標籤四個，也不是狀態，一筆只帶一個：`fac-sev-normal`（好撤銷 × 小範圍）、`fac-sev-notice`（好撤銷 × 大範圍）、`fac-sev-important`（難撤銷 × 小範圍）、`fac-sev-major`（難撤銷 × 大範圍）。分辨站貼，審查站判的格不一樣就改掉。
+
+套餐標籤四個，不是狀態，一筆最多一個：`fac-gate-engineer`、`fac-gate-pm`、`fac-gate-public`、`fac-gate-autopilot`。它蓋過這一筆與它的子任務的關卡設定。
 
 上線之後關掉任務。沒有 `fac-shipped` —— 關掉任務本身就是那個狀態。
 
@@ -108,15 +111,41 @@ python3 .factory/dispatch.py run --only <任務編號>
 
 規格站之後三道一路寫完，不再停。要撤回就刪掉 `spec.json` 的 `preapproved`。
 
-### 廠主要一路跑完：autopilot
+### 關卡設定：停在哪裡
 
-廠主說「不要核准，一路跑完」，**先跟他說嚴重性，不要直接改**：
+人要介入的地方有五格，每一格停或自動。設定在 `.factory/factory.json` 的 `dispatch.gates`。
 
-> 開了之後規格三道與驗證關卡上都沒有人。規格寫錯、審查標出的風險、證據的缺口都會直接合併並上線。上線站不回滾，壞了要你自己回滾。照樣停的只有：落在難撤銷 × 大範圍、待補充、待裁決、工人失敗。確定嗎？要整座工廠，還是只對帶某個標籤的任務？
+| 格 | `engineer` | `pm` | `public` | `autopilot` |
+|---|---|---|---|---|
+| 規格 requirements | 停 | 停 | 自動 | 自動 |
+| 規格 design | 停 | 自動 | 自動 | 自動 |
+| 規格 tasks | 停 | 自動 | 自動 | 自動 |
+| 審查：看風險說明 | 停 | 自動 | 自動 | 自動 |
+| 驗證：看證據後合併 | 停 | 停 | 停 | 自動 |
 
-他確認了，改 `.factory/factory.json` 的 `dispatch.autopilot`：`enabled` 設成 `true`，`when` 照他說的範圍，`confirmed` 填他確認的原話、出處與時間。原話照實貼，一個字都不改。沒有原話派工不讓它生效。
+`preset` 選一個套餐，寫了的格蓋過套餐。例如 `{"preset": "engineer", "review": "auto"}`。
 
-要停就把 `enabled` 改回 `false`。見腳手架的 `docs/factory.md` 5.5.6。
+審查格停的時候，看完風險說明把 `fac-review-*` 換成 `fac-review-ok`，派工才派驗證站。要改就留言、換回 `fac-ready`。
+
+**改鬆之前先說嚴重性，不要直接改。** 例如合併改成自動：
+
+> 驗證關卡上沒有人。規格寫錯、審查標出的風險、證據的缺口都會直接合併並上線。上線站不回滾，壞了要你自己回滾。照樣停的只有：落在難撤銷 × 大範圍、待補充、待裁決、工人失敗。確定嗎？
+
+他說了解，改 `dispatch.gates` 並 commit、推上預設分支。commit 訊息寫改了哪幾格、改鬆還是改嚴。**不用再貼一句原話** —— 那個 commit 就是紀錄。改嚴不用問。
+
+派工每次重排前重讀 fetch 下來的那一份，**不用重啟**。讀到壞掉的設定，沿用上一份好的並印出來。
+
+沒有 `dispatch.gates` 的工廠照舊：規格三道與合併停，審查不停。舊的 `dispatch.autopilot` 開著而且有原話的，照舊是 autopilot。
+
+#### 單一任務另外設
+
+開任務時問一句：**照預設，還是這一筆另外設？** 落在難撤銷的那種特別要問。
+
+另外設就在任務貼 `fac-gate-<套餐>`。它蓋過預設，子任務沿用。改鬆一樣先說嚴重性；GitHub 的標籤事件記了誰在什麼時候貼的，那就是紀錄。
+
+分辨站判完格，難撤銷而設定有自動的格，會在路線說明建議改嚴。它只建議，不貼。
+
+見腳手架的 `docs/factory.md` 5.5.7。
 
 ### 廠主在對話裡貼設計稿
 

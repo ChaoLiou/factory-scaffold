@@ -63,7 +63,7 @@ gh pr view task/<任務編號> --json number,state,mergedAt,mergeCommit,headRefO
 
 多問一次會讓廠主學到「合併不算數」，然後兩個動作都變得沒有意義。
 
-**autopilot 合併的也算。** 合併的人是派工，點頭是廠主事先給的：PR 上有一則「派工：autopilot 合併了」，帶廠主原話。開了 merge queue 的話那一則寫「排進 merge queue」，合併的是隊列。五個確認照樣全跑，「合併晚於證據」也照樣比。
+**autopilot 合併的也算。** 合併的人是派工，點頭是廠主事先給的：PR 上有一則「派工：autopilot 合併了」，帶出處：舊的 `dispatch.autopilot` 帶廠主原話，關卡設定（腳手架 #188）的紀錄是改設定的那個 commit。開了 merge queue 的話那一則寫「排進 merge queue」，合併的是隊列。五個確認照樣全跑，「合併晚於證據」也照樣比。
 
 ### 2.1.1 所以要比時間
 
