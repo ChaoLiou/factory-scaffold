@@ -143,7 +143,11 @@ gh pr view task/<任務編號> --json number,state,mergedAt,mergeCommit,headRefO
 
 **沒有 `fac-shipped` 標籤。** 關掉任務本身就是那個狀態。
 
-**關之前先撕掉 `fac-evidence`**：`gh issue edit <任務> --remove-label fac-evidence`，再 `gh issue close`。3.1 寫「合併就是上線」、直接關掉的時候，與拉式部署 `deploy-wait.py` 回 0 的時候也一樣。關著的任務帶狀態標籤，外迴圈算「從哪個標籤關掉」會被汙染（腳手架 #104）。
+**先關任務，再撕 `fac-evidence`**：`gh issue close <任務>`，再 `gh issue edit <任務> --remove-label fac-evidence`。3.1 寫「合併就是上線」、直接關掉的時候，與拉式部署 `deploy-wait.py` 回 0 的時候也一樣。關著的任務帶狀態標籤，外迴圈算「從哪個標籤關掉」會被汙染（腳手架 #104）。
+
+**順序不能反過來。** 撕了標籤、關不掉，留下的是「開著、沒有狀態標籤」—— 正是派工當成新任務送進入口站的樣子，已經上線的任務會從頭再跑一次（腳手架 #197）。先關的話，撕不掉也只是關著的任務多一個標籤，派工會替你補撕。
+
+**`gh issue close` 失敗就停下來回報，不要撕標籤。** 標籤還在，下一輪派工還認得它。
 
 ### 3.4 失敗了停下來
 

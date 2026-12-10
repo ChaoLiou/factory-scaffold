@@ -59,6 +59,7 @@ MAX = 500
 
 # 工人撞到用量上限的樣子。**跟 dispatch.py 的 LIMIT_RE 是同一條，改一邊要改另一邊。**
 # 派工把它記成 limit 並重派；這裡記成 error 的話，監控站只讀 span，會把它算成失敗（腳手架 #60）。
+# 只在 is_error 的那一輪比對。派工那邊對應的是結束碼不是 0（腳手架 #198）。
 LIMIT_RE = re.compile(r"hit your .{0,40}limit|usage limit|rate limit", re.I)
 
 
@@ -222,7 +223,8 @@ def build(events, a, repo, now):
     # 結果：成功、失敗、還是停下來。停下來的判斷不在這裡 —— 那是派工看簽名的事。
     if result is None:
         outcome = "no-result"
-    elif LIMIT_RE.search(str(result.get("result") or "")):
+    elif result.get("is_error") and LIMIT_RE.search(str(result.get("result") or "")):
+        # 只比對失敗的那一輪。成功的報告寫到「rate limit」不算（腳手架 #198）。
         outcome = "limit"
     elif result.get("is_error") or result.get("subtype") != "success":
         outcome = "error"

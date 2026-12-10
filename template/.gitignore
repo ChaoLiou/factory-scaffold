@@ -17,6 +17,8 @@
 .factory/dispatch-run.lock
 # cron 跑派工的輸出。這台機器上的事。
 .factory/dispatch.log
+# 每一次重排一行：GitHub 額度、工人數、為什麼停派（腳手架 #199）。這台機器上的事。
+.factory/dispatch-rounds.jsonl
 
 # 每一輪工人的動作紀錄。這台機器上的事，不進版本控制。
 .factory/runs/
