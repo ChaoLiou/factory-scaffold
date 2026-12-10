@@ -491,7 +491,7 @@ design 讓預覽多一個造情境的方法 —— 例如網址加一個參數�
 一筆子任務一條指令，關係直接掛在 GitHub 上：
 
 ```
-gh issue create --title "<標題>" --body-file .factory/tmp/<feature>-<塊>.md --parent <這一筆任務> --blocked-by <前面那幾塊> --label fac-ready
+gh issue create --title "<標題>" --body-file .factory/tmp/<feature>-<塊>.md --parent <這一筆任務> --blocked-by <前面那幾塊> --label fac-ready --label <格標籤>
 ```
 
 | | |
@@ -499,6 +499,7 @@ gh issue create --title "<標題>" --body-file .factory/tmp/<feature>-<塊>.md -
 | `--parent` | 掛成這一筆的 sub-issue。控制台與派工讀得到，不用從內文猜 |
 | `--blocked-by` | 它在等哪幾塊。**先開被等的那一塊**，才拿得到編號。沒有就省略。**等的是別的功能、而那一塊還沒開出來，就掛那個功能的任務本身** —— 它關掉時那一塊一定做完了。只寫在內文的話派工讀不到，會照錯的順序派 |
 | `--label fac-ready` | 派工看 blocked-by 自己等，前面那一塊合併了才開工。所以全部一起貼 |
+| `--label <格標籤>` | **每一塊各判一格**，照 `fac-triage` 3.2.1 的判準：那一塊做完之後好不好撤銷、影響多少人。判不出來往難撤銷、大範圍那一邊判。**不要沿用這一筆任務的格** —— 整個功能是大範圍，拆出的一塊常常不是。子任務不經過分辨站，你不貼的話它到審查站之前都沒有格（腳手架 #195）。開之前 `gh label list` 一次，標籤不存在就省略這一格，在這一筆任務的留言寫「格標籤不存在，沒貼」。**不要建標籤** |
 | 這一筆任務自己的 blocked-by | **不用抄到每一塊。** 派工連母任務掛的一起看（腳手架 #152） |
 | 內文 | **直接寫成** `.factory/tmp/` 底下的一個檔案。一筆一個檔案。**不要寫腳本去產生內文或批次開任務** —— 執行腳本不在你的清單上，會被擋下來 |
 
@@ -551,6 +552,7 @@ gh issue create --title "<標題>" --body-file .factory/tmp/<feature>-<塊>.md -
 8. **寫完一道就跑 `push-spec.sh`。** 沒推上去的那一道，廠主在關卡上看不到。`ui/` 跟著一起推。
 9. **實作站做不到的事不排進子任務。** 見 5.3。
 10. **拆完的這一筆留在 `fac-needs-spec`。** 不改 `fac-ready`。
+11. **每一筆子任務貼一個格標籤，一塊一塊判。** 見 6.1。
 
 ## 8. 修正訊號
 

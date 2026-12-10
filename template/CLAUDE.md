@@ -72,7 +72,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 類型標籤四個，不是狀態，貼上去不撕：`fac-kind-bug`、`fac-kind-feature`、`fac-kind-copy`、`fac-kind-chore`。
 
-格標籤四個，也不是狀態，一筆只帶一個：`fac-sev-normal`（好撤銷 × 小範圍）、`fac-sev-notice`（好撤銷 × 大範圍）、`fac-sev-important`（難撤銷 × 小範圍）、`fac-sev-major`（難撤銷 × 大範圍）。分辨站貼，審查站判的格不一樣就改掉。
+格標籤四個，也不是狀態，一筆只帶一個：`fac-sev-normal`（好撤銷 × 小範圍）、`fac-sev-notice`（好撤銷 × 大範圍）、`fac-sev-important`（難撤銷 × 小範圍）、`fac-sev-major`（難撤銷 × 大範圍）。分辨站貼，子任務由規格站開的時候貼，審查站判的格不一樣就改掉。
 
 關卡標籤五個，也不是狀態，只有廠主貼，工人不貼：`fac-gate-engineer`、`fac-gate-pm`、`fac-gate-general`、`fac-gate-autopilot` 是這一筆用哪個套餐，蓋過預設，子任務沿用；`fac-gate-reviewed` 是看過風險說明了，派工用掉就撕。
 
