@@ -244,6 +244,10 @@ def build(events, a, repo, now):
     ]
     if a.commit_start:
         attrs.append(attr("fac.commit.start", a.commit_start))
+    # 派工開 worktree 時的起點：ref、短 SHA、落後預設分支幾個 commit（腳手架 #185）。
+    # 派工用環境變數交給 run-worker.sh，那一支是工廠自己的，不用改它。
+    if os.environ.get("FAC_WORKTREE_START"):
+        attrs.append(attr("fac.worktree.start", os.environ["FAC_WORKTREE_START"]))
     if a.commit_end:
         attrs.append(attr("vcs.ref.head.revision", a.commit_end))
     if init.get("model"):

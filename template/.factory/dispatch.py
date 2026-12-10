@@ -438,11 +438,12 @@ def lock(factory: Path):
     return f
 
 
-def sync(factory: Path, pull: bool):
+def sync(factory: Path, pull: bool, busy: str = ""):
     """派工讀工作目錄的 spec.json，而核准落在 GitHub。先跟上，不然看不到核准（#2）。
 
     工作目錄有改動就不 pull，印出來。那些改動是廠主的，不替他處理。
-    回 False 表示主 checkout 跟 GitHub 分岔了：跑在主 checkout 的站這一輪不派（腳手架 #119）。"""
+    回 False 表示主 checkout 跟 GitHub 分岔了：跑在主 checkout 的站這一輪不派（腳手架 #119）。
+    busy 是 run 因為主 checkout 有工人而不 pull 時，那個工人是誰（腳手架 #185）。"""
     # --prune：合併後刪掉的 spec/<n> 不留下來，不然派工會讀到舊的規格（腳手架 #172）。
     if git(["fetch", "-q", "--prune", "origin"], factory, check=False).returncode != 0:
         print("同步   fetch 失敗。讀到的 spec.json 可能是舊的")
@@ -463,7 +464,10 @@ def sync(factory: Path, pull: bool):
     if n == 0:
         return True
     if not pull:
-        print(f"同步   落後 GitHub {n} 個 commit。run 會先 pull")
+        if busy:
+            print(f"同步   落後 GitHub {n} 個 commit。主 checkout 有工人在跑（{busy}），這一輪不 pull")
+        else:
+            print(f"同步   落後 GitHub {n} 個 commit。run 會先 pull")
         return True
     if git(["status", "--porcelain", "--untracked-files=no"], factory, check=False).stdout.strip():
         print(f"同步   落後 GitHub {n} 個 commit，但工作目錄有改動，沒有 pull。讀到的 spec.json 可能是舊的")
@@ -610,12 +614,28 @@ def dirty(tree: Path) -> bool:
     return bool(out.strip())
 
 
-def make_spec_worktree(factory: Path, base: Path, number: int) -> Path:
+def start_point(factory: Path, ref: str) -> str:
+    """worktree 從哪裡開：ref、短 SHA、落後 GitHub 上的預設分支幾個 commit。印出來，也交給動作紀錄（腳手架 #185）。
+
+    原本只記得 commit，要從時間戳與 first parent 反推它是哪一個 ref、舊了多少。"""
+    sha = git(["rev-parse", "--short", ref], factory, check=False).stdout.strip() or "?"
+    base = f"origin/{default_branch(factory)}"
+    out = git(["rev-list", "--count", f"{ref}..{base}"], factory, check=False)
+    behind = out.stdout.strip() if out.returncode == 0 else "?"
+    note = f"{ref} {sha}，落後 {base} {behind} 個 commit"
+    print(f"       起點 {note}")
+    return note
+
+
+def make_spec_worktree(factory: Path, base: Path, number: int):
     """規格站的 worktree，停在 spec/<n>（腳手架 #172）。
 
     起點：還沒合併的 origin/spec/<n>，不然是預設分支。每一次都從 GitHub 上那一版開 ——
     廠主的核准由 approve-spec.sh 推到同一條分支，舊的 worktree 接著寫會在推的時候衝突。
-    上一輪留下、有沒 commit 改動的照舊接著用，成果不丟（腳手架 #21）。"""
+    上一輪留下、有沒 commit 改動的照舊接著用，成果不丟（腳手架 #21）。
+
+    開之前先 fetch。一輪開頭 fetch 之後子任務可能剛合併，而它關掉的狀態是當下問 GitHub 的；
+    從舊的預設分支開，收尾的規格站會把做完的塊判成漏做（腳手架 #186）。fetch 失敗回 None，這一輪不派。"""
     tree = base / f"spec-{number}"
     branch = f"spec/{number}"
     if tree.exists():
@@ -623,13 +643,21 @@ def make_spec_worktree(factory: Path, base: Path, number: int) -> Path:
             print("       接著用上一輪留下的 worktree（有沒 commit 的改動）")
             return tree
         git(["worktree", "remove", "--force", str(tree)], factory, check=False)
+    if git(["fetch", "-q", "--prune", "origin"], factory, check=False).returncode != 0:
+        print("       fetch 失敗。從舊的預設分支開會讀到舊的規格，這一輪不派")
+        return None
     start = spec_branch_ref(factory, number) or f"origin/{default_branch(factory)}"
     print(f"       規格分支 {branch}，從 {start} 開")
+    WORKTREE_START[str(tree)] = start_point(factory, start)
     git(["worktree", "add", "-q", "-B", branch, str(tree), start], factory)
     return tree
 
 
-def make_worktree(factory: Path, conf, number: int, skill: str = "fac-implement") -> Path:
+# worktree 的起點，起工人時交給 run-worker.sh，trace.py 寫進動作紀錄（腳手架 #185）。
+WORKTREE_START = {}
+
+
+def make_worktree(factory: Path, conf, number: int, skill: str = "fac-implement"):
     """實作站與規格站跑在隔離的 worktree。派工建，跑完移除。
 
     三種起點，照順序看：
@@ -669,18 +697,22 @@ def make_worktree(factory: Path, conf, number: int, skill: str = "fac-implement"
         if local and git(["merge-base", "--is-ancestor", branch, upstream], factory, check=False).returncode != 0:
             # 本機分支有 GitHub 上沒有的 commit。用本機的，不要蓋掉。
             print(f"       本機的 {branch} 有沒推上去的 commit，從本機的開")
+            WORKTREE_START[str(tree)] = start_point(factory, branch)
             git(["worktree", "add", str(tree), branch], factory)
         else:
             print(f"       PR 分支已經在 GitHub 上，從 {upstream} 開。這是退回的一輪")
+            WORKTREE_START[str(tree)] = start_point(factory, upstream)
             git(["worktree", "add", "-B", branch, str(tree), upstream], factory)
     else:
         base_ref = f"origin/{default_branch(factory)}"
         if local and git(["merge-base", "--is-ancestor", branch, base_ref], factory, check=False).returncode != 0:
             print(f"       本機已有 {branch}，有自己的 commit，從它開")
+            WORKTREE_START[str(tree)] = start_point(factory, branch)
             git(["worktree", "add", str(tree), branch], factory)
         else:
             if local:
                 print(f"       本機的 {branch} 沒有自己的 commit，從 {base_ref} 重開")
+            WORKTREE_START[str(tree)] = start_point(factory, base_ref)
             git(["worktree", "add", "-B", branch, str(tree), base_ref], factory)
     return tree
 
@@ -854,21 +886,47 @@ def write_block_note(tree: Path, block):
 def autopilot_unticked(factory: Path, outcomes, held, number: int, d):
     """規格拆出的一塊，PR 的 head 上自己那一塊沒勾完：退回實作站（腳手架 #173）。回 None 表示沒事。
 
+    head 上沒有那份 tasks.md 不算沒事：預設分支上有就退回，也沒有就停。結果每次都印（腳手架 #185）。
+
     不擋的話規格站收尾時停在 fac-needs-decision，掛 blocked-by 的下游全部跟著等，而那時已經合併了，
     它不讀 PR，判斷不了做完了沒。合併之前擋最便宜。計數跟衝突、CI 紅共用。"""
     block = block_of(factory, number)
     if block is None:
+        print("       合併前查勾選：不是規格拆出的塊")
         return None
     feature, k = block
+    path = f"specs/{feature}/tasks.md"
     head = d.get("headRefOid") or ""
-    git(["fetch", "-q", "origin", f"task/{number}"], factory, check=False)
-    text = git(["show", f"{head}:specs/{feature}/tasks.md"], factory, check=False)
+    fetched = git(["fetch", "-q", "origin", f"task/{number}"], factory, check=False).returncode == 0
+    if git(["cat-file", "-e", f"{head}^{{commit}}"], factory, check=False).returncode != 0:
+        # 本機沒有 head 這個 commit：讀不到不是檔案不在。等下一輪，不退回。
+        print(f"       合併前查勾選：讀不到 head {head[:7]}" + ("" if fetched else "（fetch 失敗）"))
+        return "wait", f"讀不到 head {head[:7]}，下一輪再查第 {k} 塊勾了沒"
+    text = git(["show", f"{head}:{path}"], factory, check=False)
     if text.returncode != 0:
-        return None
+        # 認得出是第幾塊，head 上卻沒有那份 tasks.md：worktree 從舊的預設分支開（腳手架 #185）。
+        # 以前當成沒事放行，而合併之後規格站收尾就停住。
+        base = default_branch(factory)
+        git(["fetch", "-q", "origin", base], factory, check=False)
+        if git(["cat-file", "-e", f"origin/{base}:{path}"], factory, check=False).returncode != 0:
+            print(f"       合併前查勾選：head {head[:7]} 與 origin/{base} 都沒有 {path}")
+            return "stop", f"讀不到 {path}：head {head[:7]} 與 origin/{base} 上都沒有"
+        print(f"       合併前查勾選：head {head[:7]} 沒有 {path}")
+        reason = f"head 沒有 {path}，先合併預設分支再勾"
+        if head and reworked_on(held, number) == head:
+            return "stop", f"{reason}。對 {head[:7]} 退回過一次了，還是不行"
+        body = (f"## autopilot 退回實作：head 沒有 `{path}`\n\n"
+                f"PR #{d['number']} 的 head `{head[:7]}` 上沒有 `{path}`，查不了第 {k} 塊勾了沒。"
+                f"`origin/{base}` 上有：這個分支從規格合併之前的預設分支開（腳手架 #185）。\n\n"
+                f"實作站：先把 `{base}` 合併進這個 PR 分支，照規格檢查做完的部分，"
+                f"勾 `{path}` 第 {k} 塊的那幾條，推上去，換回 `fac-in-pr`。\n")
+        return send_to_implement(factory, outcomes, held, number, head, reason, body)
     left = unticked(text.stdout, k)
     if not left:
+        print(f"       合併前查勾選：{path} 第 {k} 塊勾完了")
         return None
-    reason = f"specs/{feature}/tasks.md 第 {k} 塊還有 {len(left)} 條沒勾"
+    print(f"       合併前查勾選：{path} 第 {k} 塊還有 {len(left)} 條沒勾")
+    reason = f"{path} 第 {k} 塊還有 {len(left)} 條沒勾"
     if head and reworked_on(held, number) == head:
         return "stop", f"{reason}。對 {head[:7]} 退回過一次了，還是不行"
     listed = "\n".join(f"- `{l.strip()[:120]}`" for l in left[:10])
@@ -1018,6 +1076,34 @@ def open_children(factory: Path, number: int):
     if not nodes or d.get("totalCount", 0) > len(nodes):
         return None
     return [n["number"] for n in nodes if n.get("state") == "OPEN"], len(nodes)
+
+
+def merges_missing(factory: Path, number: int) -> str:
+    """收尾之前：每一筆子任務的 PR 合併 commit 都要在 GitHub 上的預設分支裡（腳手架 #186）。
+
+    先 fetch 預設分支。回還沒到的那幾筆，例如「#648」；都到了回空字串。
+    沒有自己的 PR、或 PR 沒合併的子任務不算 —— 那是規格站要判斷的事。fetch 或讀不到也回那一筆，寧可晚一輪。"""
+    base = default_branch(factory)
+    if git(["fetch", "-q", "origin", base], factory, check=False).returncode != 0:
+        return "（fetch 失敗）"
+    done = subprocess.run(["gh", "issue", "view", str(number), "--json", "subIssues",
+                           "--jq", "[.subIssues.nodes[].number] | @tsv"],
+                          cwd=factory, capture_output=True, text=True)
+    if done.returncode != 0:
+        return "（讀不到子任務）"
+    late = []
+    for kid in done.stdout.split():
+        pr = subprocess.run(["gh", "pr", "view", f"task/{kid}", "--json", "state,mergeCommit",
+                             "--jq", "[.state, (.mergeCommit.oid // \"\")] | @tsv"],
+                            cwd=factory, capture_output=True, text=True)
+        if pr.returncode != 0:
+            continue
+        state, _, oid = pr.stdout.strip().partition("\t")
+        if state != "MERGED" or not oid:
+            continue
+        if git(["merge-base", "--is-ancestor", oid, f"origin/{base}"], factory, check=False).returncode != 0:
+            late.append(f"#{kid}")
+    return "、".join(late)
 
 
 def spec_blocks(factory: Path, number: int):
@@ -2040,8 +2126,9 @@ def main(argv):
     try:
         while True:
             # 主 checkout 上有工人在寫（分辨、規格、上線）就不 pull，不要從它腳下換檔（腳手架 #117）。
-            main_busy = any(job[1] not in PARALLEL_OK for job in running.values())
-            synced = sync(factory, pull=(action == "run" and not main_busy))
+            main_busy = [f"#{job[0]} {job[1]}" for job in running.values() if job[1] not in PARALLEL_OK]
+            synced = sync(factory, pull=(action == "run" and not main_busy),
+                          busy="、".join(main_busy) if action == "run" else "")
             if action == "run" and not stale and code_hash() != code:
                 stale = True
                 print("\n接力   dispatch.py 換了新版。不再派新的工人，手上的結束之後換成新程式")
@@ -2237,6 +2324,13 @@ def one_round(factory: Path, conf, action, jobs, state, outcomes, worker, ap=Non
                 ids = "、".join(f"#{n}" for n in got[0])
                 print(f"#{number:<5} {label:22} 不派工。在等子任務 {ids}")
                 continue
+            else:
+                late = merges_missing(factory, number)
+                if late:
+                    # 子任務關了，它的合併 commit 本機的預設分支還沒有。這時叫規格站收尾，
+                    # 它讀到舊的 tasks.md，把做完的塊判成漏做（腳手架 #186）。下一次重排再看。
+                    print(f"#{number:<5} {label:22} 不派工。子任務都關了，但 {late} 的合併還沒 fetch 到")
+                    continue
         if skill in WAIT_FOR_BLOCKERS and (skill != "fac-spec" or spec_reads_code(spec)):
             repo = repo or repo_name(factory)
             blockers = waiting_on(factory, repo, number)
@@ -2290,7 +2384,13 @@ def one_round(factory: Path, conf, action, jobs, state, outcomes, worker, ap=Non
         rework = None
         if skill in NEEDS_WORKTREE:
             tree = make_worktree(factory, conf, number, skill)
+            if tree is None:
+                mark_done(factory, key)
+                continue
             cwd = tree
+            if WORKTREE_START.get(str(tree)):
+                # run-worker.sh 是工廠自己的，不改它。環境變數一路傳到它結束時叫的 trace.py。
+                argv = ["env", f"FAC_WORKTREE_START={WORKTREE_START[str(tree)]}", *argv]
             print(f"       worktree {tree}")
             if skill == "fac-implement":
                 block = block_of(factory, number)
