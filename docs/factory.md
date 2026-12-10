@@ -1061,6 +1061,8 @@ GitHub 的 merge queue 解這件事，但兩個前提：
 
 舊式保護的其他設定留著。ruleset 與舊式保護同時生效，兩邊取嚴的。
 
+**加了規則，回頭對一次誰直接推預設分支。** `push-spec.sh`、`approve-spec.sh`、`push-log.sh` 繞過的規則不在 `spec-git.sh` 的清單裡就 exit 1。開 queue 多了「要走 merge queue」，清單沒跟上，factory-console 一晚停了 5 筆規格（腳手架 #165）。清單現在是三條：要走 PR、要過 `factory-checks`、要走 merge queue。
+
 repo 搬過家的話，`gh api` 的 `{owner}/{repo}` 會解成舊的路徑。`GET` 跟得過去，`PUT` 與 `PATCH` 只拿到 307。改設定時寫新的路徑。
 
 **派工怎麼用它**，見 5.5.6。

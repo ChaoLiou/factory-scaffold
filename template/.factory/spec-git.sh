@@ -178,8 +178,10 @@ spec_git_commit_push() {
     /Bypassed rule violation/ { on = 1; next }
     on && !/^remote:/ { on = 0 }
     on && sub(/^remote:[ \t]*-[ \t]*/, "") { sub(/[ \t]+$/, ""); print }')
+  # 接受過的三條：要走 PR、要過 factory-checks（2026-12-02）、要走 merge queue（2026-12-10，腳手架 #165）。
+  # 預設分支多了新規則，回頭對一次這份清單 —— 不然每一次推都 exit 1，規格站每筆都停。
   if [[ -n $bypassed ]]; then
-    unknown=$(printf '%s\n' "$bypassed" | grep -v -e 'must be made through a pull request' -e '^Required status check' || true)
+    unknown=$(printf '%s\n' "$bypassed" | grep -v -e 'must be made through a pull request' -e '^Required status check' -e 'must be made through the merge queue' || true)
     while IFS= read -r rule; do echo "${SPEC_GIT_NAME:-spec-git}：繞過了預設分支的規則：$rule"; done <<< "$bypassed"
     [[ -z $unknown ]] || spec_git_fail "繞過的規則有廠主沒接受過的那幾條，上面列了。已經推上去了。停下來回報，讓廠主決定接不接受"
   fi
