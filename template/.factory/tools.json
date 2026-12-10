@@ -93,9 +93,10 @@
         "Bash(gh issue view:*)",
         "Bash(gh issue edit:*)",
         "Bash(gh issue close:*)",
-        "Bash(.factory/deploy-wait.py:*)"
+        "Bash(.factory/deploy-wait.py:*)",
+        "Bash(python3 .factory/deploy-wait.py:*)"
       ],
-      "why": "**它不能讀密鑰。** 部署由平台觸發，而觸發的指令在 tech-spec.md 的「部署」那一節。拉式部署只透過 .factory/deploy-wait.py：它寫觸發檔、讀生產那一邊寫的狀態檔。工人寫不到狀態檔，所以造不出「上去了」（腳手架 #177）。.factory/tmp/ 只用來放要貼的評論內文。gh issue view 讀任務：派工給它的是任務編號，fac-evidence 與證據貼上的時間只在任務上，PR 不帶。少這一格就卡在第一步（腳手架 #78）。不給 gh issue comment：關任務時的說明用 gh issue close --comment。gh issue edit 只用來在關任務之前撕掉 fac-evidence（腳手架 #104）"
+      "why": "**它不能讀密鑰。** 部署由平台觸發，而觸發的指令在 tech-spec.md 的「部署」那一節。拉式部署只透過 .factory/deploy-wait.py（也列 python3 開頭的寫法：模型習慣在 .py 前面加 python3，只列一種的話六筆擋五筆，腳手架 #182）：它寫觸發檔、讀生產那一邊寫的狀態檔。工人寫不到狀態檔，所以造不出「上去了」（腳手架 #177）。.factory/tmp/ 只用來放要貼的評論內文。gh issue view 讀任務：派工給它的是任務編號，fac-evidence 與證據貼上的時間只在任務上，PR 不帶。少這一格就卡在第一步（腳手架 #78）。不給 gh issue comment：關任務時的說明用 gh issue close --comment。gh issue edit 只用來在關任務之前撕掉 fac-evidence（腳手架 #104）"
     },
     "fac-monitor": {
       "allow": [
@@ -107,8 +108,10 @@
         "Edit(.factory/tmp/**)",
         "Bash(gh issue create:*)",
         "Bash(.factory/gh-events.py:*)",
+        "Bash(python3 .factory/gh-events.py:*)",
         "Bash(.factory/push-log.sh:*)",
-        "Bash(.factory/trace-stats.py:*)"
+        "Bash(.factory/trace-stats.py:*)",
+        "Bash(python3 .factory/trace-stats.py:*)"
       ],
       "why": "它寫帳本、開新任務。讀 GitHub 只透過 .factory/gh-events.py：它只印編號、狀態、時間、標籤事件與規格的三道狀態，不印標題、內文、留言 —— 「只取結構化欄位」因此是架構層。不給 gh issue list／view 與 gh api：前者帶得出全文，後者的規則只比對開頭，給了讀就給了 -X DELETE（腳手架 #55）。Edit 收到帳本、docs/reports/ 與 .factory/tmp/，它改不了那支腳本。監控報告每 monitor.report_every_days 天一份，push-log.sh 一起推（腳手架 #149）。帳本寫完用 .factory/push-log.sh 推：它只 commit docs/factory-log.md，推預設分支。不給裸的 git，理由跟規格站一樣（腳手架 #59）。中位數與離群用 .factory/trace-stats.py 算：它只讀一站的 span，只印數字。不給 python3：放行 python3 .factory/tmp/* 等於放行任意程式，而沒有工具時工人在推理裡自己算，span 一多就算錯，算錯了不留痕跡（腳手架 #137）。監控來源的指令由 factory.json 宣告，所以那幾條要另外加進 run-worker.sh"
     },
@@ -146,7 +149,8 @@
         "Bash(git:*)",
         "Bash(gh pr:*)",
         "Bash(gh issue view:*)",
-        "Bash(.factory/gh-events.py:*)"
+        "Bash(.factory/gh-events.py:*)",
+        "Bash(python3 .factory/gh-events.py:*)"
       ],
       "why": "同上。另外要讀任務上廠主寫的退回理由（gh issue view），與規格三道的狀態（gh-events.py）。spec.json 的退回歷史用 git log 讀（腳手架 #72）"
     },
@@ -160,7 +164,8 @@
         "Bash(git:*)",
         "Bash(gh pr:*)",
         "Bash(gh issue view:*)",
-        "Bash(.factory/gh-events.py:*)"
+        "Bash(.factory/gh-events.py:*)",
+        "Bash(python3 .factory/gh-events.py:*)"
       ],
       "why": "同上。另外要讀任務的驗收條件與退回理由（gh issue view），與 fac-evidence 之後退回實作的標籤事件（gh-events.py）。廠主在 PR 上的 commit 用 gh pr 與 git log 讀（腳手架 #72）"
     },
