@@ -138,6 +138,8 @@ python3 <腳手架>/scripts/upgrade-factory.py ../<工廠>-upgrade --check
 python3 <腳手架>/scripts/upgrade-factory.py ../<工廠>-upgrade
 ```
 
+共用檔案的執行權限它直接寫進 index（`git add --chmod`）。不要用 `cp` 自己換共用檔案：core.fileMode 關著時權限帶不過去，工人會撞到 `Permission denied`（腳手架 #179）。
+
 它停下來（共用檔案被本地改過、腳手架拿掉了某個共用檔案），就照它印的回廠主，不要手動繞過。跑完照它列的「非共用的範本檔案」看要不要跟著改，跑測試，commit，開 PR，連到腳手架那一筆。
 
 廠主說「升級」之前，先跟他說這一版帶進什麼：腳手架上一版到這一版的 PR 清單。

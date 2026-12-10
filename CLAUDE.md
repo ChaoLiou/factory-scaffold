@@ -535,6 +535,16 @@ merge queue 開了之後，factory-console 回報的四筆。
 | 規格拆出的一塊，**派工寫明要勾哪一份 `tasks.md` 的第幾塊**（`.factory/tmp/block.md`），**autopilot 合併前查它勾了沒**，沒勾退回實作站。審查站列一點 | 工作對象也是規格時，實作站勾了對象那份，自己那份整份漏勾，收尾停住、下游五筆跟著等。擋在派工不擋在 CI：merge group 不知道是哪一筆任務（#173） |
 | **控制台要改成讀寫 `spec/*` 分支**，那是產品的改動 | 改好之前，寫到一半的規格在控制台上看不到，核准走 `approve-spec.sh` 或 autopilot |
 
+factory-console 回報的五筆。
+
+| 決定 | 理由 |
+|---|---|
+| 接力**看到 pull 進來的 `dispatch.py` 變了就不再派**，手上的工人結束之後 `exec` 成新程式 | 只要一直有工作，接力就不結束。磁碟上是新的 `push-spec.sh`、記憶體裡是舊派工，兩邊混著跑（#176） |
+| **拉式部署有觸發與確認**：上線站透過共用的 `.factory/deploy-wait.py` 寫 `.factory/deploy/request`、等生產那一邊寫的 `.factory/deploy/status.json`。路徑定死 | 原本跳過兩步就關任務，timer 70 分鐘沒做事也沒人發現。工人寫不到狀態檔，所以造不出「上去了」（#177） |
+| **帳本的日期一律 UTC**，派工判到期也用 UTC | 工人在 container 裡是 UTC。UTC+8 的工廠過了午夜跑的監控被判成沒寫帳本（#178） |
+| **升級照腳手架的 git 帶執行權限**，用 `git add --chmod` 寫進 index | WSL 上 core.fileMode 關著，磁碟上 chmod 了 git 也不記。`trace-stats.py` 因此在工廠裡不能執行（#179） |
+| **GitHub 額度低於 `dispatch.github_min_remaining`（預設 500）就不派新的工人**，印幾點重置 | 派工、工人、控制台共用帳號的額度。用光了整座工廠一起停，還被印成「讀不到 blocked-by」（#180） |
+
 ---
 
 ## 第一座工廠：第 1 站的答案
@@ -639,6 +649,7 @@ factory-scaffold/
       ci.py                     ✓ 合併前檢查。跑 checks.json。整檔共用
       trace.py                  ✓ 動作紀錄轉成 span。整檔共用
       trace-stats.py            ✓ 監控站算中位數與離群。只印數字。整檔共用
+      deploy-wait.py            ✓ 上線站在拉式部署下寫觸發檔、等狀態檔。整檔共用
       run-worker.sh             ✓ 起一個工人。**這座工廠自己的**，不是共用層
       worker/                   ✓ 工人的映像與動作紀錄。這座工廠自己的
     .github/workflows/

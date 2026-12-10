@@ -124,6 +124,11 @@ REPLAN_SECONDS = 60
 # 一次 run 最多起幾個工人。上限是保險：超過就印出來，剩下的交給下一次被叫醒。
 MAX_STARTS = 50
 
+# GitHub 的 REST 額度剩下少於這個數，就不派新的工人、不排新的一輪（腳手架 #180）。
+# 派工、工人、控制台共用廠主帳號的額度，用光了整座工廠一起停。留給進行中的工人。
+# factory.json 的 dispatch.github_min_remaining 有給就蓋過它。
+GITHUB_MIN_REMAINING = 500
+
 # 並行時寫 dispatch-state.json、dispatch-outcome.json 與印輸出要排隊。
 # 可重入：finish 拿著它再呼叫 save_state。
 WRITE_LOCK = threading.RLock()
@@ -231,6 +236,28 @@ def gh(args, cwd):
     return json.loads(done.stdout or "[]")
 
 
+def github_budget(factory: Path, conf):
+    """GitHub 額度夠不夠排下一輪。夠就回 None，不夠回一句給人看的話（腳手架 #180）。
+
+    `gh api rate_limit` 本身不算額度。讀不到就當成夠：不要因為這一支失敗就停掉整座工廠。"""
+    floor = int((conf.get("dispatch") or {}).get("github_min_remaining", GITHUB_MIN_REMAINING))
+    done = subprocess.run(["gh", "api", "rate_limit"], cwd=factory, capture_output=True, text=True)
+    if done.returncode != 0:
+        return None
+    try:
+        res = json.loads(done.stdout)["resources"]
+    except (ValueError, KeyError):
+        return None
+    for name, word in (("core", "REST"), ("graphql", "GraphQL")):
+        r = res.get(name) or {}
+        left = r.get("remaining")
+        if left is None or left >= floor:
+            continue
+        at = datetime.fromtimestamp(int(r.get("reset", 0))).strftime("%H:%M")
+        return f"GitHub {word} 額度剩 {left}（門檻 {floor}），{at} 重置"
+    return None
+
+
 def status_label(labels):
     """一筆任務同時只准帶一個狀態標籤。兩個就停下來。"""
     found = [
@@ -310,7 +337,9 @@ def ledger_last_day(factory: Path, section: str):
 
 
 def today():
-    return datetime.now().date()
+    # 帳本的日期一律 UTC（腳手架 #178）。工人在 container 裡是 UTC，派工用主機本地時間的話，
+    # UTC+8 的工廠在 00:00 到 08:00 跑的監控寫的是前一天，派工判成沒寫帳本。
+    return datetime.now(timezone.utc).date()
 
 
 def due(factory: Path, conf, outcomes):
@@ -1992,11 +2021,37 @@ def main(argv):
     results = []
     starts = 0
     first = True
+    # 接力會一直跑，而每一輪都 pull。升級進來的 dispatch.py 在磁碟上是新的，
+    # 記憶體裡還是舊的，兩邊混著跑（腳手架 #176）。變了就不再派，等手上的工人結束換成新程式。
+    code = code_hash()
+    stale = False
+    low = None
     try:
         while True:
             # 主 checkout 上有工人在寫（分辨、規格、上線）就不 pull，不要從它腳下換檔（腳手架 #117）。
             main_busy = any(job[1] not in PARALLEL_OK for job in running.values())
             synced = sync(factory, pull=(action == "run" and not main_busy))
+            if action == "run" and not stale and code_hash() != code:
+                stale = True
+                print("\n接力   dispatch.py 換了新版。不再派新的工人，手上的結束之後換成新程式")
+            if stale or (only is not None and not first):
+                # 不排新的一輪，也不再花 GitHub 額度。只等手上的工人。
+                if not running:
+                    break
+                settle(running, results)
+                continue
+            now_low = github_budget(factory, conf)
+            if now_low:
+                if now_low != low:
+                    print(f"\n額度   {now_low}。不派新的工人，留給進行中的"
+                          + (f"（{len(running)} 個）" if running else ""))
+                low = now_low
+                first = False
+                if not running:
+                    break
+                settle(running, results)
+                continue
+            low = None
             if action == "run" and only is None:
                 with WRITE_LOCK:
                     merge_spec_prs(factory, outcomes)
@@ -2025,18 +2080,22 @@ def main(argv):
                 print(f"\n接力   {len(running)} 個工人在跑："
                       + "、".join(f"#{j[0]} {j[1]}" for j in running.values())
                       + f"。一個結束就重排，最晚 {REPLAN_SECONDS} 秒重排一次")
-            done, _ = wait(list(running), timeout=REPLAN_SECONDS, return_when=FIRST_COMPLETED)
-            for f in done:
-                running.pop(f)
-                results.append(f.result())
+            settle(running, results)
         if starts >= MAX_STARTS:
             print(f"\n接力   這一次 run 起了 {starts} 個工人，到上限了。剩下的交給下一次被叫醒")
     finally:
         if pool:
             pool.shutdown(wait=True)
 
-    if only is None and action == "run":
+    if stale and only is None:
+        # 鎖的檔案描述子不跨 exec（Python 開的 fd 預設不繼承），新程式自己再拿一次鎖。
+        held.close()
+        print("接力   換成新版的 dispatch.py 重來\n", flush=True)
+        os.execv(sys.executable, [sys.executable, str(Path(__file__).resolve()), *argv[1:]])
+
+    if only is None and action == "run" and not low:
         # 監控與外迴圈等產品產線的工人都結束了才排：監控站也跑在主 checkout。
+        # GitHub 額度低的時候不排，它們也要讀 GitHub。
         scheduled(factory, conf, state, outcomes, worker)
 
     # 沒有東西會再叫醒派工就說出來。撞到用量上限的那一筆最需要它：
@@ -2062,6 +2121,23 @@ def main(argv):
     if action != "run":
         print("\n這是 plan。要真的派工加 run。")
     return 0
+
+
+def settle(running, results):
+    """等到有一個工人結束，最多等 REPLAN_SECONDS。結束的從 running 移到 results。"""
+    done, _ = wait(list(running), timeout=REPLAN_SECONDS, return_when=FIRST_COMPLETED)
+    for f in done:
+        running.pop(f)
+        results.append(f.result())
+
+
+def code_hash():
+    """這支程式在磁碟上的內容。升級換掉它，接力就看得到（腳手架 #176）。"""
+    import hashlib
+    try:
+        return hashlib.sha256(Path(__file__).resolve().read_bytes()).hexdigest()
+    except OSError:
+        return None
 
 
 def parallel_of(conf):

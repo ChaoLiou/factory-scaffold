@@ -42,6 +42,7 @@ WHOLE_FILE = [
     ".factory/ci.py",
     ".factory/trace.py",
     ".factory/trace-stats.py",
+    ".factory/deploy-wait.py",
     ".github/workflows/factory-checks.yml",
 ]
 SKIP_DIRS = {".git", "node_modules", ".factory/evidence"}

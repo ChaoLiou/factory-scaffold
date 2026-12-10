@@ -18,10 +18,13 @@
 3. 工廠有、範本沒有的共用檔案就停：腳手架拿掉了它，刪不刪要人決定。
 4. 整檔共用的換成範本的；混合檔案（CLAUDE.md、CONTEXT.md）只換標記之間那一段。
 5. manifest 的 scaffold 版本換成這個 commit，重寫雜湊，再 verify 一次。
-6. 印出腳手架從上一版到這一版改了哪些**非共用**的範本檔案。它們不會自動換，
+6. 整檔共用的檔案，執行權限照腳手架 git 裡記的那一個，用 `git add --chmod` 寫進
+   工廠的 index。WSL 上 core.fileMode=false，磁碟上 chmod 了 git 也不記，
+   權限要直接寫進 index 才帶得過去（腳手架 #179）。
+7. 印出腳手架從上一版到這一版改了哪些**非共用**的範本檔案。它們不會自動換，
    因為那座工廠可能已經填過或改過，要人看。
 
-它不做 git 的事：不 commit、不推、不開 PR。那些在對話裡做，見範本 CLAUDE.md
+除了第 6 步的 `git add --chmod`，它不做 git 的事：不 commit、不推、不開 PR。那些在對話裡做，見範本 CLAUDE.md
 「廠主要升級腳手架」那一節。
 """
 
@@ -47,6 +50,15 @@ def git(*args: str) -> str:
     return subprocess.run(
         ["git", "-C", str(SCAFFOLD), *args], check=True, capture_output=True, text=True
     ).stdout.strip()
+
+
+def index_mode(repo: Path, rel: str):
+    """git index 裡記的權限，"100755" 或 "100644"。沒進 index 就是 None。"""
+    out = subprocess.run(
+        ["git", "-C", str(repo), "ls-files", "-s", "--", rel],
+        check=True, capture_output=True, text=True,
+    ).stdout.split()
+    return out[0] if out else None
 
 
 def fill(text: str, version: str, commit: str, stamp: str) -> str:
@@ -119,7 +131,17 @@ def main(argv) -> int:
             if cur != new_text:
                 changes.append((rel, "新增" if cur is None else "換整檔", dst, new_text, src))
 
-    # 第 6 步要印的：上一版到這一版改了哪些非共用的範本檔案。
+    # 第 6 步：權限。內容一樣、只差執行權限的也要換，不然升級永遠帶不過去。
+    modes = []
+    for rel, mode in sorted(wanted.items()):
+        if mode == "region":
+            continue
+        want = index_mode(SCAFFOLD, f"template/{rel}")
+        have = index_mode(factory, rel)
+        if want and want != have:
+            modes.append((rel, want))
+
+    # 第 7 步要印的：上一版到這一版改了哪些非共用的範本檔案。
     others = []
     try:
         names = git("diff", "--name-only", f"{old}..{commit}", "--", "template")
@@ -133,6 +155,8 @@ def main(argv) -> int:
     print(f"腳手架 {(manifest.get('scaffold') or {}).get('version', old[:7])} → {version}")
     for rel, what, *_ in changes:
         print(f"  {what:6} {rel}")
+    for rel, want in modes:
+        print(f"  {'換權限':6} {rel} → {want}")
     if not changes:
         print("  共用檔案沒有內容上的變化")
 
@@ -144,6 +168,9 @@ def main(argv) -> int:
             dst.write_text(text, encoding="utf-8")
             if src is not None:
                 dst.chmod(src.stat().st_mode & 0o777)
+        for rel, want in modes:
+            flag = "+x" if want == "100755" else "-x"
+            subprocess.run(["git", "-C", str(factory), "add", f"--chmod={flag}", "--", rel], check=True)
         manifest["scaffold"] = {"version": version, "commit": commit}
         manifest_path.write_text(
             json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
