@@ -95,6 +95,10 @@ REWORK_FILE = ".factory/tmp/rework.md"
 # autopilot 對這一筆生效時，派工在實作站的 worktree 放這個檔案（腳手架 #167）。
 # 有它，實作站遇到規格跟 code 對不上、而它有建議的選項，就照建議做、事後寫明，不停下來。
 AUTOPILOT_FILE = ".factory/tmp/autopilot.md"
+# 廠主把需求那一格交出去時，派工在分辨站與規格站的目錄放這個檔案（腳手架 #190）。
+# 有它，有建議又好撤銷的題目照建議走、寫在任務上，不停下來問。
+SUGGEST_FILE = ".factory/tmp/suggest-{n}.md"
+SUGGEST_SKILLS = {"fac-triage", "fac-spec"}
 # 規格拆出的一塊：派工寫明它要勾的是哪一份 tasks.md 的第幾塊（腳手架 #173）。
 # skill 只說「在 tasks.md 勾掉」，工作對象本身也是一份 tasks.md 時，實作站勾了對象那份，自己那份整份漏勾。
 BLOCK_FILE = ".factory/tmp/block.md"
@@ -1028,6 +1032,23 @@ def write_autopilot_note(tree: Path, ap):
         + (f"依據：關卡設定。{source}\n" if quote is None else f"廠主原話：{quote}\n\n出處：{source}\n"),
         encoding="utf-8")
     print(f"       autopilot 生效，寫了 {AUTOPILOT_FILE}")
+
+
+def write_suggest_note(cwd: Path, number: int, rule):
+    """需求那一格是自動的就放 SUGGEST_FILE，不是就拿掉 —— 分辨站跑在主 checkout，上一輪的會留著。"""
+    path = cwd / SUGGEST_FILE.format(n=number)
+    if rule["gates"]["requirements"] != "auto":
+        path.unlink(missing_ok=True)
+        return
+    quote, source = autopilot_source(rule["ap"])
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        f"# #{number} 有建議的題目照建議走\n\n"
+        "派工寫的。廠主把「需求與畫面」那一格交出去了。沒有人答、而你有明確建議又好撤銷的題目，"
+        "照建議走並寫在任務上，不停下來問。哪些照樣要停，見 fac-triage 3.4.4。\n\n"
+        + (f"依據：關卡設定。{source}\n" if quote is None else f"廠主原話：{quote}\n\n出處：{source}\n"),
+        encoding="utf-8")
+    print(f"       需求那一格是自動的，寫了 {SUGGEST_FILE.format(n=number)}")
 
 
 def send_back(factory: Path, number: int, pr: int, head: str):
@@ -2676,6 +2697,8 @@ def one_round(factory: Path, conf, action, jobs, state, outcomes, worker, ap=Non
                 mark_done(factory, key)
                 continue
             cwd = tree
+        if skill in SUGGEST_SKILLS:
+            write_suggest_note(cwd, number, gates_for(factory, conf, ap, number, labels))
         if (outcomes.get(key) or {}).get("result") == "stopped":
             write_answers(factory, cwd, number)
         if reviewed_label(factory) in labels:
