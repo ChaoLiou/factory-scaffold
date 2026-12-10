@@ -342,7 +342,7 @@ L1 民眾與 L2 稍有背景是設計保留，未來會存在。保留它們而�
 | 規格站**拿不到裸的 git**，只拿得到 `.factory/push-spec.sh <feature>` | Bash 規則只比對開頭。給 `git commit` 就給了 `git commit -a`。包成腳本是架構層。實測過，見 `docs/security.md` 3.6.5 |
 | `push-spec.sh` **整檔共用**，雜湊守它 | 它是規格站權限的邊界。工人寫不了它，升級時整檔換 |
 | 規格站的 `Edit` 收到 **`specs/**` 與 `.factory/tmp/**`** | 原本是不限路徑的 `Write` 與 `Edit`。它只該寫那四個檔案 |
-| 規格站**直接推預設分支，接受繞過分支保護** | 廠主 2026-12-02 定的。規格的關卡是 `approved` 不是 PR 合併，控制台本來就直接 commit，推得上去的只有 `specs/<feature>/`。開 PR 等於核准要兩個動作，而分岔換個地方發生 |
+| ~~規格站**直接推預設分支，接受繞過分支保護**~~ | **2026-12-10 取代。**規格寫在 `spec/<任務編號>`，核准完派工合併。見 2026-12-10 補 #172 |
 
 ### 2026-12-04 補
 
@@ -368,7 +368,7 @@ factory-console 跑完三個功能、約二十塊子任務之後，回頭修腳�
 | 工人映像的基底**是 `factory.json` 的一格**，`base_image` | 它是產品技術的那一半。CI 與工人共用同一個映像，換技術棧只改那一格 |
 | 派工**並行開實作、審查、驗證三站**，`dispatch.parallel` 預設 1 | 實作與驗證各在自己的 worktree，驗證還有自己的 container，審查只讀。分辨、規格、上線、監控在主 checkout 寫，一次一個。驗證原本一次一個，六塊的功能驗證排成一條（#128） |
 | **合併不進派工** | 驗證關卡的點頭是合併。派工代按就是空關卡 |
-| 規格站繞過分支保護**照舊接受，但不再靜默**。`push-spec.sh` 印出繞過的規則，不是「要走 PR」與「要過 `factory-checks`」就 exit 1；`factory-checks` 在預設分支上對 `specs/` 補跑 | 接受的是那兩條，不是所有規則。ruleset 對路徑開不了例外，開 PR 加自動合併會讓分岔換個地方發生。見 `docs/security.md` 3.6.5 |
+| ~~規格站繞過分支保護**照舊接受，但不再靜默**。`push-spec.sh` 印出繞過的規則，不是「要走 PR」與「要過 `factory-checks`」就 exit 1；`factory-checks` 在預設分支上對 `specs/` 補跑~~ | **2026-12-10 取代。**規格不再直推。印出繞過的規則那一條留給 `push-log.sh` |
 | 動作紀錄的 span **由 `run-worker.sh` 在工人結束之後寫**，轉換是共用的 `.factory/trace.py`。**`.factory/traces/` 不進版本控制** | 不靠工人記得寫。轉換各寫一份格式就分岔。進版本控制就要每一輪推一次預設分支。見 `docs/factory.md` 2.5.1 |
 | **畫面在規格站的 requirements 那一道定。** 不是另一條路，也不是第四個關卡 | 廠主定的：「UI定版應該也是算在requirement上才對」。方案放 `specs/<feature>/ui/`、用 `push-spec.sh` 推、廠主在任務上回覆、核准就是定版、PR 只有實作那一次。見 `fac-spec` 3.4 |
 | 要廠主先看過畫面的功能**分辨站判複雜** | 畫面是產品決定，第 6 條不成立。只改字或樣式的 `fac-kind-copy` 不算 |
@@ -497,7 +497,7 @@ factory-console 回報的一筆，與升級時實測撞到的兩筆。
 | **autopilot 認得 merge queue**：預設分支的 ruleset 有 `merge_queue` 就送進隊列，不自己 update-branch。在隊列裡就等，被退回就停 | 一筆一筆跟上的話 N 筆是 N 輪 CI，`parallel` 調高之後證據比合併快。風險說明與證據對送進去的 head，不對 merge group 的 commit。開 queue 由廠主在 GitHub 設，步驟見 `docs/factory.md` 5.5.5.10（#157） |
 | 送進隊列用 GraphQL 的 **`enqueuePullRequest`**，不用 `gh pr merge` | 有 queue 的 repo `gh pr merge` 一律走 auto-merge，repo 沒開 auto-merge 就被拒（factory-console #533 實測） |
 | ~~隊列的合併方式定 `SQUASH`~~ | **同一天取代。**廠主改回：「不要SQUASH了 擬改回去A」 |
-| 規格與帳本推送**也接受繞過「要走 merge queue」**。之後預設分支加規則，要回頭對一次 `spec-git.sh` 的清單 | 理由跟 2026-12-02 前兩條相同：規格的關卡是 `approved`，推得上去的只有 `specs/<feature>/`。清單沒跟上，factory-console 一晚停了 5 筆，開著 autopilot 也停（#165） |
+| ~~規格與帳本推送**也接受繞過「要走 merge queue」**。之後預設分支加規則，要回頭對一次 `spec-git.sh` 的清單~~ | **同一天取代。**規格不再直推，那一條只剩帳本用得到（#172） |
 | 隊列用 **`MERGE`**，骨架**拿掉 `required_linear_history`** | 隊列繞不過線性歷史，兩者只能留一個。合併 commit 留得住一筆 PR 的邊界，回滾照樣一步：`git revert -m 1 <合併 commit>`。而以前的合併 commit 本來就是廠主的管理員身分繞過線性歷史進去的，那一條早就只在紙上 |
 
 factory-console 回報的另外七筆。
@@ -520,6 +520,19 @@ merge queue 開了之後，factory-console 回報的四筆。
 | autopilot 開著時，**實作站遇到規格跟 code 對不上、有建議的選項，就照建議做**，`tasks.md` 寫偏離、PR 內文列選項，審查站列一點。派工放 `.factory/tmp/autopilot.md` 告訴它 | 廠主定的：「照 issue 的做法」。認帳從事前選變成事後看。新增按鈕或權限、碰資料、難撤銷、沒有建議、差在產品方向照樣停（#167） |
 | **merge group 上的 CI 被取消，autopilot 自己重排**，同一個 head 最多三次。`factory-checks.yml` 的 push 排除 `gh-readonly-queue/**`，concurrency 帶事件名 | 直接推預設分支會讓隊列重建、CI 被取消，GitHub 當成失敗踢人。另一個來源是 merge group 的 push 跟 merge_group 搶同一個 concurrency group（#168） |
 | **實作站不在別的任務上留言**。要給母任務看的寫在 PR 內文的「給其他任務」，規格站收尾時指出位置 | 收緊的方向：工人往外寫字是一條出口。規格站寫子任務時不再要求它（#169） |
+
+廠主定的：「我覺得應該只有code change才要跑PR 其他的有必要送上origin嗎? 評估一下」「為啥不能是都在分支做 然後每次container起來都切到該分支 就像是我們人類多人開發一樣」「我不想要花一堆時間在CI 太浪費時間」「對 我也不想要因為直接推main 然後有人被踢出」。量到的：factory-console 一天直推 68 次，push 補跑的 CI 約佔四成（#172）。
+
+| 決定 | 理由 |
+|---|---|
+| **只改 `specs/`、`docs/` 的改動走快速通道**：`factory-checks` 只查 json 解析與 `spec.json` 形狀，不建映像、不跑 `checks.json`。push 到預設分支只在動到工人映像時跑整套 | 那些改動已經在 PR 或 merge queue 跑過，或根本不碰 code。算不出改了什麼就跑整套 |
+| **規格寫在 `spec/<任務編號>` 分支**。派工開 worktree 停在那條分支，`push-spec.sh` 與 `approve-spec.sh` 都推到那裡 | 不再直推預設分支：每推一次 merge queue 裡的 PR 就被踢一次 |
+| `phase` 到 `implementing`（或 `done`），**`push-spec.sh` 開 PR，派工合併**，不分 autopilot 開沒開 | 廠主定的「派工自己合併」。關卡是三道 `approved`，合併是機械動作；要廠主再按一次就是核准兩個動作。驗證關卡的合併照舊不進派工 |
+| **子任務等母任務的規格 PR 合併才開工** | 它們從預設分支開，讀不到還在分支上的規格。派工看 `spec/<母任務>` 還在不在，不用掛 blocked-by |
+| 合併之後再改規格（收尾的 `done`）**同一條路再開一個 PR** | 廠主定的「再開一個快速通道 PR」。預設分支上只剩 PR 的合併 |
+| 規格站**可以並行**，跑在自己的 worktree | 它不再寫主 checkout |
+| 帳本照舊直推 | 一天一次，量小。開 PR 等於每天要人合併一次帳本 |
+| **控制台要改成讀寫 `spec/*` 分支**，那是產品的改動 | 改好之前，寫到一半的規格在控制台上看不到，核准走 `approve-spec.sh` 或 autopilot |
 
 ---
 

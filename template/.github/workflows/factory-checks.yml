@@ -14,9 +14,10 @@ on:
   # 少了它，排進隊列的 PR 永遠等不到 factory-checks，卡在隊列裡（腳手架 #118）。
   # job 不用改：隊列給的是合在一起的那個 commit，照常跑 checks.json。
   merge_group:
-  # 規格站的 push-spec.sh、控制台的核准與監控站的 push-log.sh 直接推預設分支，不走 PR（腳手架 #41、#59）。
+  # 控制台的核准與監控站的 push-log.sh 直接推預設分支，不走 PR（腳手架 #41、#59）。
   # 推上去之後在預設分支上補跑一次，「預設分支一定過了 CI」才重新成立 —— 事後成立，紅了看得到。
-  # 只看這兩處：其他的改動走 PR，已經跑過了。
+  # 規格從腳手架 #172 起寫在 spec/<任務編號>，走 PR 合併；合併進來的 push 也會觸發，走快速通道。
+  # 只看這幾處：其他的改動走 PR，已經跑過了。
   #
   # 另外兩處是工人的映像：改了它們，在預設分支上建一次，快取才給之後的每一個 PR 用（腳手架 #126）。
   # PR 讀得到預設分支的快取，讀不到別的 PR 的。
@@ -54,15 +55,30 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+      # 只改 specs/、docs/ 就走快速通道，不建映像、不跑 checks.json（腳手架 #172）。
+      # push 到預設分支的改動已經在 PR 或 merge queue 跑過，只在動到工人的映像時跑整套。
+      # 算不出改了什麼就跑整套。sha 經環境變數傳，不直接嵌進指令。
+      - name: 判斷走整套還是快速通道
+        id: scope
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
+        run: python3 .factory/ci.py scope --event "$EVENT" --base "$BASE"
+      - name: 快速通道
+        if: steps.scope.outputs.full != 'true'
+        run: python3 .factory/ci.py docs
       # 映像用 buildx 建，層存在 GitHub Actions 的快取（腳手架 #126）。
       # .factory/worker/ 與 build args 沒變的話，每一層都從快取拿，不從頭建。
       # build args 由 ci.py 算，跟本機 ci.py build 同一份。用官方的 action 建，
       # 快取的權杖留在 action 裡，不進後面跑 checks.json 的那一步。
       - uses: docker/setup-buildx-action@v3
+        if: steps.scope.outputs.full == 'true'
       - name: 算工人映像的參數
+        if: steps.scope.outputs.full == 'true'
         id: worker
         run: python3 .factory/ci.py build --github-output
       - name: 建工人的映像
+        if: steps.scope.outputs.full == 'true'
         uses: docker/build-push-action@v6
         env:
           DOCKER_BUILD_SUMMARY: "false"
@@ -75,4 +91,5 @@ jobs:
           cache-from: type=gha,scope=factory-worker
           cache-to: type=gha,scope=factory-worker,mode=max
       - name: 跑 checks.json
+        if: steps.scope.outputs.full == 'true'
         run: python3 .factory/ci.py run --image

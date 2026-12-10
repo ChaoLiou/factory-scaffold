@@ -34,7 +34,7 @@
         "Bash(gh issue:*)",
         "Bash(.factory/push-spec.sh:*)"
       ],
-      "why": "它只寫 specs/<feature>/ 底下那四個檔案與 ui/ 的畫面方案。刪淘汰的方案也走 push-spec.sh --remove，只刪得了 ui/ 底下，不給 rm（腳手架 #48）。寫完一道就 commit 並 push，讓 GitHub 是唯一的真相。**它拿不到裸的 git** —— 只拿得到 .factory/push-spec.sh，那支只 commit specs/<feature>/。給 Bash(git commit:*) 的話 git commit -a 會把別的檔案一起帶上去。2026-12-02 實測：寫 src/、改 push-spec.sh、git push、git add、bash 包一層、&& 串接都被拒。開子任務用 gh issue create --parent --blocked-by，Bash(gh issue:*) 已經涵蓋，不用 gh api。它不讀 PR 狀態：能不能開工交給派工看 blocked-by。push-spec.sh 不推改了 approved 的版本；代設核准的 .factory/approve-spec.sh 刻意不給它（腳手架 #52）"
+      "why": "它只寫 specs/<feature>/ 底下那四個檔案與 ui/ 的畫面方案。刪淘汰的方案也走 push-spec.sh --remove，只刪得了 ui/ 底下，不給 rm（腳手架 #48）。寫完一道就 commit 並 push 到 spec/<任務編號>，讓 GitHub 是唯一的真相。派工替它開一個停在那條分支的 worktree，它不碰預設分支（腳手架 #172）。**它拿不到裸的 git** —— 只拿得到 .factory/push-spec.sh，那支只 commit specs/<feature>/。給 Bash(git commit:*) 的話 git commit -a 會把別的檔案一起帶上去。2026-12-02 實測：寫 src/、改 push-spec.sh、git push、git add、bash 包一層、&& 串接都被拒。開子任務用 gh issue create --parent --blocked-by，Bash(gh issue:*) 已經涵蓋，不用 gh api。它不讀 PR 狀態：能不能開工交給派工看 blocked-by。push-spec.sh 不推改了 approved 的版本；代設核准的 .factory/approve-spec.sh 刻意不給它（腳手架 #52）"
     },
     "fac-implement": {
       "allow": [
@@ -189,11 +189,11 @@
   },
   "spec_push": {
     "script": ".factory/push-spec.sh",
-    "why": "規格站寫完一道就推到預設分支，繞過「要走 PR」的分支保護 —— 工人用廠主的權杖，而 enforce_admins 是 false。2026-12-02 廠主同意，三條理由：規格的關卡是 spec.json 的 approved，不是 PR 合併；控制台的核准與退回本來就直接 commit 到預設分支；推得上去的只有 specs/<feature>/，因為規格站拿不到裸的 git。改成開 PR 的話，核准要兩個動作，而 PR 合併之前控制台與派工又讀到不同的 spec.json，分岔換個地方發生。開了 merge queue 還繞過「要走 merge queue」，2026-12-10 廠主以同樣的理由接受（腳手架 #165）。繞過不是靜默的：push-spec.sh 印出繞過的規則，不是那三條就 exit 1；factory-checks 在預設分支上對 specs/ 補跑（腳手架 #41）"
+    "why": "規格站寫完一道就推到 spec/<任務編號>，不推預設分支（腳手架 #172）。三道核准完（phase 是 implementing 或 done），push-spec.sh 開一個 PR，派工合併：關卡是 spec.json 的 approved，合併只是把核准完的規格放進預設分支，要廠主再按一次等於核准要兩個動作。PR 只碰 specs/，CI 走快速通道。2026-12-02 到 2026-12-10 規格直推預設分支、繞過「要走 PR」「要過 factory-checks」「要走 merge queue」，代價是每推一次 merge queue 裡的 PR 就被踢一次、CI 每次補跑整套，factory-console 一天直推 68 次。推得上去的仍然只有 specs/<feature>/，因為規格站拿不到裸的 git。繞過的規則照樣印出來，不在接受過的清單裡就 exit 1（腳手架 #41）"
   },
   "log_push": {
     "script": ".factory/push-log.sh",
-    "why": "監控站寫完帳本就推到預設分支，繞過「要走 PR」，理由跟 spec_push 一樣：推得上去的只有 docs/factory-log.md；開 PR 等於每一輪都要人合併一次帳本，那是空關卡。繞過的規則照樣印出來，不在接受過的三條裡就 exit 1。推的那一段跟 push-spec.sh 共用 spec-git.sh。factory-checks 在預設分支上對它補跑（腳手架 #59）"
+    "why": "監控站寫完帳本就推到預設分支，繞過「要走 PR」，推得上去的只有 docs/factory-log.md 與 docs/reports/；開 PR 等於每一輪都要人合併一次帳本，那是空關卡。一天一次，量小，所以留著直推（腳手架 #172 評估過）。繞過的規則照樣印出來，不在接受過的三條裡就 exit 1。推的那一段跟 push-spec.sh 共用 spec-git.sh。factory-checks 在預設分支上對它補跑（腳手架 #59）"
   },
   "never": {
     "allow": [],

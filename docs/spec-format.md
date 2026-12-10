@@ -68,7 +68,7 @@ specs/<feature>/
 
 `approvals` 是關卡的狀態機。`generated` 由工人設，**`approved` 只有廠主能設。**
 
-廠主設 `approved` 有三條路：控制台、GitHub 上直接改，或在對話裡說、由他的 session 跑 `.factory/approve-spec.sh` 代設核准。`push-spec.sh` 不推改了 `approved` 的版本，所以規格站設不了。
+廠主設 `approved` 有三條路：控制台、GitHub 上直接改 `spec/<任務編號>` 分支上的那一份，或在對話裡說、由他的 session 跑 `.factory/approve-spec.sh` 代設核准。寫到一半的規格在 `spec/<任務編號>` 上，三道核准完由派工合併進預設分支（腳手架 #172）。`push-spec.sh` 不推改了 `approved` 的版本，所以規格站設不了。
 
 廠主說「後面的都先核准」，走**預先核准**：他的 session 先說嚴重性，廠主確認了才跑 `.factory/approve-spec.sh <feature> all`。`spec.json` 多一個欄位：
 
