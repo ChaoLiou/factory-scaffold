@@ -27,13 +27,14 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 # 標籤 → 載入哪一份 skill。None 表示刻意不派工。
 DISPATCH = {
-    None: ("fac-intake", "任務身上還沒有 fac- 標籤"),
+    None: ("fac-intake", "任務身上還沒有 fac- 標籤，task/<編號> 也沒有 PR"),
     "fac-triage": ("fac-triage", ""),
     "fac-needs-spec": ("fac-spec", "要連 specs/<feature>/spec.json 一起讀"),
     "fac-ready": ("fac-implement", "跑在隔離的 worktree"),
@@ -119,7 +120,14 @@ NEEDS_DECLARATIONS = {"fac-implement", "fac-verify"}
 
 # 工人撞到用量上限的樣子。它發生在任何副作用之前，所以重派是安全的（#6）。
 # trace.py 的 LIMIT_RE 是同一條，改一邊要改另一邊（#60）。
+# **只比對失敗的那一輪**（結束碼不是 0）。真的撞到上限時結果是 is_error，stream-view.py 以 1 結束；
+# 成功的一輪報告裡寫到「rate limit」（講 GitHub 額度）就被當成撞上限，整座工廠停 15 分鐘（腳手架 #198）。
 LIMIT_RE = re.compile(r"hit your .{0,40}limit|usage limit|rate limit", re.I)
+
+
+def hit_limit(code: int, tail) -> bool:
+    """這一輪是不是撞到用量上限。成功的一輪一律不是（腳手架 #198）。"""
+    return code != 0 and any(LIMIT_RE.search(l) for l in tail)
 
 # 撞到用量上限之後多久不起任何工人。上限是整個帳號的，不是那一筆任務的：
 # 馬上重派只會在一秒內再撞一次，留下一堆空的 span（腳手架 #93）。
@@ -152,6 +160,8 @@ WRITE_LOCK = threading.RLock()
 # 上線站不由標籤觸發：任務停在 fac-evidence，而它的 PR 合併了（腳手架 #110）。
 # 合併就是驗證關卡的點頭，所以那時候派工自己去問 PR，不等任何人換標籤。
 SHIP_LABEL = "fac-evidence"
+# 任務身上沒有狀態標籤時，排任務印的那一格。
+NO_LABEL = "（沒有）"
 # 審查站的兩種產出。審查那一格要停的話停在這裡（腳手架 #188）。
 REVIEW_LABELS = ("fac-review-clean", "fac-review-flagged")
 # 簽名多帶這一段，跟「還在等廠主合併」的 fac-evidence 分得開。
@@ -254,26 +264,91 @@ def gh(args, cwd):
     return json.loads(done.stdout or "[]")
 
 
-def github_budget(factory: Path, conf):
-    """GitHub 額度夠不夠排下一輪。夠就回 None，不夠回一句給人看的話（腳手架 #180）。
+def rate_limits(factory: Path):
+    """GitHub 的 REST 與 GraphQL 額度：剩多少、上限、幾點重置（epoch 秒）。讀不到回 None。
 
-    `gh api rate_limit` 本身不算額度。讀不到就當成夠：不要因為這一支失敗就停掉整座工廠。"""
-    floor = int((conf.get("dispatch") or {}).get("github_min_remaining", GITHUB_MIN_REMAINING))
+    `gh api rate_limit` 本身不算額度。"""
     done = subprocess.run(["gh", "api", "rate_limit"], cwd=factory, capture_output=True, text=True)
     if done.returncode != 0:
         return None
     try:
         res = json.loads(done.stdout)["resources"]
-    except (ValueError, KeyError):
+    except (ValueError, KeyError, TypeError):
         return None
-    for name, word in (("core", "REST"), ("graphql", "GraphQL")):
+    out = {}
+    for name, word in (("core", "rest"), ("graphql", "graphql")):
         r = res.get(name) or {}
+        if r.get("remaining") is not None:
+            out[word] = {"remaining": r.get("remaining"), "limit": r.get("limit"), "reset": r.get("reset")}
+    return out or None
+
+
+def github_budget(factory: Path, conf, quota="讀"):
+    """GitHub 額度夠不夠排下一輪。夠就回 None，不夠回一句給人看的話（腳手架 #180）。
+
+    quota 是 rate_limits 讀到的那一份；沒給就自己讀。讀不到就當成夠：不要因為這一支失敗就停掉整座工廠。"""
+    floor = int((conf.get("dispatch") or {}).get("github_min_remaining", GITHUB_MIN_REMAINING))
+    if quota == "讀":
+        quota = rate_limits(factory)
+    for name, word in (("rest", "REST"), ("graphql", "GraphQL")):
+        r = (quota or {}).get(name) or {}
         left = r.get("remaining")
         if left is None or left >= floor:
             continue
-        at = datetime.fromtimestamp(int(r.get("reset", 0))).strftime("%H:%M")
+        at = datetime.fromtimestamp(int(r.get("reset") or 0)).strftime("%H:%M")
         return f"GitHub {word} 額度剩 {left}（門檻 {floor}），{at} 重置"
     return None
+
+
+# 每一次排任務記一行的本機紀錄（腳手架 #199）。控制台畫時間軸用：額度怎麼變、什麼時候停派、為什麼。
+# 一行一個 JSON，只有數字與固定的幾種原因，不放任務內文。不進版本控制。
+ROUNDS_FILE = ".factory/dispatch-rounds.jsonl"
+# 留幾天。factory.json 的 dispatch.round_log_days 有給就蓋過它。一分鐘一行，30 天約 4 萬行、10 MB 以內。
+ROUND_LOG_DAYS = 30
+# 停派的原因。固定這幾種，控制台照它分顏色。
+HALT_REASONS = {
+    "github-quota": "GitHub 額度低於門檻",
+    "usage-limit": "撞到用量上限，冷卻中",
+    "code-changed": "dispatch.py 換了新版，等手上的工人結束",
+    "max-starts": "這一次 run 起的工人到上限了",
+}
+
+
+def log_round(factory: Path, quota, running: int, started: int, halt=None):
+    """記一行。寫不成不影響派工。"""
+    assert halt is None or halt in HALT_REASONS, halt
+    line = {"at": now_utc(), "github": quota, "running": running, "started": started, "halt": halt}
+    try:
+        with open(factory / ROUNDS_FILE, "a", encoding="utf-8") as f:
+            f.write(json.dumps(line, ensure_ascii=False) + "\n")
+    except OSError as e:
+        print(f"紀錄   {ROUNDS_FILE} 寫不了：{e}")
+
+
+def trim_rounds(factory: Path, conf):
+    """丟掉超過保留天數的那幾行。只讀第一行判斷要不要動，平常不花力氣。"""
+    days = (conf.get("dispatch") or {}).get("round_log_days", ROUND_LOG_DAYS)
+    path = factory / ROUNDS_FILE
+    try:
+        days = float(days)
+        with open(path, encoding="utf-8") as f:
+            first = json.loads(f.readline() or "{}").get("at", "")
+    except (OSError, ValueError, TypeError, AttributeError):
+        return
+    cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    if not first or first >= cutoff:
+        return
+    keep = []
+    with open(path, encoding="utf-8") as f:
+        for l in f:
+            try:
+                if json.loads(l).get("at", "") >= cutoff:
+                    keep.append(l)
+            except ValueError:
+                continue
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text("".join(keep), encoding="utf-8")
+    tmp.replace(path)
 
 
 def status_label(labels):
@@ -310,7 +385,7 @@ def plan(factory: Path):
             jobs.append((issue["number"], label, None, "兩個狀態標籤。停下來，不要猜", []))
             continue
         skill, note = DISPATCH[label]
-        jobs.append((issue["number"], label or "（沒有）", skill, note,
+        jobs.append((issue["number"], label or NO_LABEL, skill, note,
                      [l["name"] for l in issue["labels"]]))
     return jobs
 
@@ -1148,8 +1223,7 @@ def send_back(factory: Path, number: int, pr: int, head: str):
     """實作站沒有新 commit 就換回 fac-in-pr：派工把任務送到待決定（腳手架 #100）。
 
     不送的話審查站與驗證站對同一個 commit 再跑一輪，廠主以為改好了。"""
-    subprocess.run(["gh", "issue", "edit", str(number), "--remove-label", "fac-in-pr",
-                    "--add-label", "fac-needs-decision"], cwd=factory, capture_output=True, text=True)
+    gh_edit(factory, number, ["--remove-label", "fac-in-pr", "--add-label", "fac-needs-decision"])
     body = (f"派工：這是退回的一輪，但實作站結束時 PR #{pr} 的 head 還是 `{head[:7]}`，"
             "一個新 commit 都沒有，它卻換回了 `fac-in-pr`。\n\n"
             "派工把任務換成 `fac-needs-decision`，審查站與驗證站這一輪不跑。\n\n"
@@ -1454,10 +1528,10 @@ def to_decision(factory: Path, number: int, sig: str):
 
     不換的話任務以原站的樣子卡著，控制台不把它算進待決定；廠主回答了，簽名也沒變，不會再派。"""
     label = sig.split("|")[0]
-    args = ["issue", "edit", str(number), "--add-label", STOPPED_LABEL]
+    args = ["--add-label", STOPPED_LABEL]
     if label.startswith("fac-") and label != STOPPED_LABEL:
         args += ["--remove-label", label]
-    done = subprocess.run(["gh", *args], cwd=factory, capture_output=True, text=True)
+    done = gh_edit(factory, number, args)
     return label if done.returncode == 0 else None
 
 
@@ -1592,8 +1666,47 @@ def review_passed(factory: Path, outcomes, number: int, labels) -> bool:
 
 def edit_labels(factory: Path, number: int, add=(), remove=()):
     args = [x for n in add for x in ("--add-label", n)] + [x for n in remove for x in ("--remove-label", n)]
-    return subprocess.run(["gh", "issue", "edit", str(number), *args],
-                          cwd=factory, capture_output=True, text=True).returncode == 0
+    return gh_edit(factory, number, args).returncode == 0
+
+
+# GitHub 暫時出錯的樣子：5xx、逾時、連線斷掉。換標籤遇到它就隔一下重試（腳手架 #197）。
+TRANSIENT_RE = re.compile(r"\b5\d\d\b|timed? ?out|timeout|connection|EOF|temporar", re.I)
+
+
+def gh_edit(factory: Path, number: int, args):
+    """gh issue edit，GitHub 暫時出錯就重試兩次（腳手架 #197）。
+
+    換標籤斷在一半，任務會變成「開著、沒有狀態標籤」，被當成新任務送進入口站。
+    其他錯誤（標籤不存在、沒有權限）不重試：再試一次也一樣。"""
+    for wait_s in (5, 20, None):
+        done = subprocess.run(["gh", "issue", "edit", str(number), *args],
+                              cwd=factory, capture_output=True, text=True)
+        if done.returncode == 0 or wait_s is None or not TRANSIENT_RE.search(done.stderr or ""):
+            return done
+        time.sleep(wait_s)
+    return done
+
+
+def orphan_label(factory: Path, number: int):
+    """沒有狀態標籤的任務，看 task/<編號> 的 PR 該補回哪個標籤（腳手架 #197）。
+
+    回 (標籤, 說明)。沒有 PR 回 (None, None)，照舊派入口站。讀不到回 ("讀不到", 說明)，這一次不派：
+    讀不到當成沒有 PR 的話，正是 GitHub 出錯的那幾分鐘把做完的任務送回入口站。"""
+    done = subprocess.run(
+        ["gh", "pr", "list", "--head", f"task/{number}", "--state", "all", "--json", "state"],
+        cwd=factory, capture_output=True, text=True,
+    )
+    if done.returncode != 0:
+        return "讀不到", f"讀不到 task/{number} 的 PR：{(done.stderr or '').strip()[-120:]}"
+    try:
+        states = {p.get("state") for p in json.loads(done.stdout or "[]")}
+    except ValueError:
+        return "讀不到", f"task/{number} 的 PR 讀回來不是 JSON"
+    if "MERGED" in states:
+        return SHIP_LABEL, f"task/{number} 的 PR 已經合併。補回 {SHIP_LABEL}，交給上線站收尾"
+    if "OPEN" in states:
+        return "fac-in-pr", f"task/{number} 的 PR 開著。補回 fac-in-pr"
+    return None, None
 
 
 def guard_gate_labels(factory: Path, number: int, before, prefix=""):
@@ -1687,8 +1800,7 @@ def send_to_implement(factory: Path, outcomes, held, number: int, head: str, rea
     tmp.mkdir(parents=True, exist_ok=True)
     path = tmp / f"autopilot-{number}.md"
     path.write_text(body, encoding="utf-8")
-    done = subprocess.run(["gh", "issue", "edit", str(number), "--remove-label", SHIP_LABEL,
-                           "--add-label", "fac-ready"], cwd=factory, capture_output=True, text=True)
+    done = gh_edit(factory, number, ["--remove-label", SHIP_LABEL, "--add-label", "fac-ready"])
     if done.returncode != 0:
         return "stop", f"{reason}。要退回實作，但換不了標籤：{done.stderr.strip()[-200:]}"
     subprocess.run(["gh", "issue", "comment", str(number), "--body-file", str(path)],
@@ -2319,7 +2431,7 @@ def finish(factory: Path, conf, state, outcomes, job, prefix):
     # 先改回關卡標籤再判往前了沒：主迴圈下一次排任務就會照標籤放行。
     guard_gate_labels(factory, number, gate_labels, prefix)
     sent_back = False
-    if any(LIMIT_RE.search(l) for l in tail):
+    if hit_limit(code, tail):
         # 用量上限發生在任何副作用之前。撤掉簽名，下一輪重派。
         result = "limit"
         with WRITE_LOCK:
@@ -2354,6 +2466,10 @@ def finish(factory: Path, conf, state, outcomes, job, prefix):
         elif blocked:
             print(f"{prefix}       工人被擋了 {len(blocked)} 次。貼一則留言到 #{number}")
             report(factory, number, skill, result, code, tail, blocked)
+        if skill == "fac-ship" and result == "advanced" and now is None:
+            # 上線站先關任務再撕標籤（腳手架 #197）。撕的那一步失敗，關著的任務留著 fac-evidence，
+            # 外迴圈算「從哪個標籤關掉」會被汙染（#104）。派工替它補撕，撕不掉也不影響派工。
+            edit_labels(factory, number, remove=[SHIP_LABEL])
         if result == "advanced" and now and DISPATCH.get(now, (1,))[0] is None:
             # 停在不派工的標籤（例如 fac-needs-decision）也記下來，跟主迴圈看到它時一樣。
             # 不記的話，廠主在下一輪派工之前就回完、把標籤送回原站，
@@ -2451,6 +2567,7 @@ def main(argv):
             return 0
         # 同一時間只有拿到鎖的這一輪會起工人。上一輪若被砍掉，它留下的紀錄已經沒有工人在跑。
         save_json(factory, RUNNING_FILE, {})
+        trim_rounds(factory, conf)
 
     state = load_state(factory)
     outcomes = load_json(factory, OUTCOME_FILE)
@@ -2490,8 +2607,14 @@ def main(argv):
             if action == "run" and not stale and code_hash() != code:
                 stale = True
                 print("\n接力   dispatch.py 換了新版。不再派新的工人，手上的結束之後換成新程式")
+            # 每一次排任務記一行（腳手架 #199）。cron 叫起的下一輪拿不到鎖就什麼都不做，
+            # 那幾分鐘由這一輪記：接力最晚 REPLAN_SECONDS 秒繞回來一次。--only 是廠主點名，不記。
+            logging = action == "run" and only is None
+            quota = rate_limits(factory)
             if stale or (only is not None and not first):
                 # 不排新的一輪，也不再花 GitHub 額度。只等手上的工人。
+                if logging:
+                    log_round(factory, quota, len(running), 0, "code-changed" if stale else None)
                 if not running:
                     break
                 settle(running, results)
@@ -2499,8 +2622,10 @@ def main(argv):
             # 廠主隨時會改設定。fetch 之後、排任務之前重讀（腳手架 #188）。
             conf = fresh_conf(factory, conf)
             ap, _ = autopilot(conf)
-            now_low = github_budget(factory, conf)
+            now_low = github_budget(factory, conf, quota)
             if now_low:
+                if logging:
+                    log_round(factory, quota, len(running), 0, "github-quota")
                 if now_low != low:
                     print(f"\n額度   {now_low}。不派新的工人，留給進行中的"
                           + (f"（{len(running)} 個）" if running else ""))
@@ -2529,9 +2654,15 @@ def main(argv):
             if not jobs and not running and first:
                 print("沒有開著的任務。")
             halted = "limit" in results or starts >= MAX_STARTS or (only is not None and not first)
+            new = 0
             if jobs and not halted:
-                starts += one_round(factory, conf, action, jobs, state, outcomes, worker, ap, synced,
-                                    pool=pool, running=running)
+                new = one_round(factory, conf, action, jobs, state, outcomes, worker, ap, synced,
+                                pool=pool, running=running)
+                starts += new
+            if logging:
+                why = ("max-starts" if starts >= MAX_STARTS else
+                       "usage-limit" if "limit" in results or limit_cooldown(conf, outcomes) else None)
+                log_round(factory, quota, len(running), new, why)
             first = False
             if not running:
                 break
@@ -2619,6 +2750,25 @@ def one_round(factory: Path, conf, action, jobs, state, outcomes, worker, ap=Non
     for number, label, skill, note, labels in jobs:
         key = str(number)
         ship = False
+        if label == NO_LABEL:
+            # 換標籤斷在一半的任務長得跟新任務一樣。先看它有沒有 PR，再決定派不派入口站（腳手架 #197）。
+            back, why = orphan_label(factory, number)
+            if back == "讀不到":
+                print(f"#{number:<5} {label:22} 不派工。{why}。下一次重排再看")
+                continue
+            if back:
+                if action != "run":
+                    print(f"#{number:<5} {label:22} 不派入口站。{why}")
+                    continue
+                if edit_labels(factory, number, add=[back]):
+                    # 上一次派它的簽名可能正好是補回去的那一個，不撤掉就判成派過了、卡住。
+                    with WRITE_LOCK:
+                        state.pop(key, None)
+                        save_state(factory, state)
+                    print(f"#{number:<5} {label:22} 不派入口站。{why}。下一次重排照標籤派")
+                else:
+                    print(f"#{number:<5} {label:22} 不派入口站。{why}，但補不上標籤。下一次重排再試")
+                continue
         if label == SHIP_LABEL:
             # 上線站的觸發是「廠主合併了 PR」，不是標籤（腳手架 #110）。
             pr = pr_state(factory, number)
@@ -2850,7 +3000,7 @@ def run_monitor(factory: Path, conf, outcomes, worker):
         code, tail, blocked = run_worker(worker_argv(worker, "fac-monitor", MONITOR_TASK), factory)
     finally:
         started = mark_done(factory, MONITOR_KEY)
-    if any(LIMIT_RE.search(l) for l in tail):
+    if hit_limit(code, tail):
         result = "limit"
         print("       撞到用量上限。冷卻之後重派")
     elif code != 0:
