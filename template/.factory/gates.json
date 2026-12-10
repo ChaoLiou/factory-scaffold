@@ -1,0 +1,32 @@
+{
+  "declaration_version": 1,
+  "note": "人要介入的地方有哪幾格、四個套餐各停哪幾格。共用的，腳手架維護，派工與控制台都讀這一份。這座工廠自己的選擇不在這裡，在 factory.json 的 dispatch.gates：一格一個值，stop 是停下來等廠主，auto 是派工替他過。單一任務貼套餐的標籤蓋過它，子任務沿用主任務的。見腳手架的 docs/factory.md 5.5.7。",
+  "gates": [
+    { "id": "requirements", "name": "規格：需求與畫面" },
+    { "id": "design", "name": "規格：技術設計" },
+    { "id": "tasks", "name": "規格：拆任務" },
+    { "id": "review", "name": "審查：看風險說明" },
+    { "id": "verify", "name": "驗證：看證據後合併" }
+  ],
+  "presets": [
+    {
+      "id": "engineer", "name": "工程師", "label": "fac-gate-engineer",
+      "gates": { "requirements": "stop", "design": "stop", "tasks": "stop", "review": "stop", "verify": "stop" }
+    },
+    {
+      "id": "pm", "name": "PM", "label": "fac-gate-pm",
+      "gates": { "requirements": "stop", "design": "auto", "tasks": "auto", "review": "auto", "verify": "stop" }
+    },
+    {
+      "id": "general", "name": "一般人", "label": "fac-gate-general",
+      "gates": { "requirements": "auto", "design": "auto", "tasks": "auto", "review": "auto", "verify": "stop" }
+    },
+    {
+      "id": "autopilot", "name": "autopilot", "label": "fac-gate-autopilot",
+      "gates": { "requirements": "auto", "design": "auto", "tasks": "auto", "review": "auto", "verify": "auto" }
+    }
+  ],
+  "reviewed_label": "fac-gate-reviewed",
+  "reviewed_note": "審查那一格停下來時，廠主看過風險說明就在任務上貼它。派工看到它才派驗證站，派的時候撕掉。下一輪要重看。",
+  "always_stop": ["待補充（fac-needs-info）", "待裁決（fac-needs-decision）", "工人失敗或停下來", "難撤銷 × 大範圍", "規格站寫了 hold 的那一道", "外迴圈"]
+}

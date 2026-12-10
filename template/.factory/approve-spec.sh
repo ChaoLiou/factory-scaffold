@@ -28,6 +28,10 @@
 #   之後規格站寫完一道就連 approved 一起推，三道一路寫完。push-spec.sh 只在 origin 上有 preapproved 時准它。
 #   要撤回：刪掉 spec.json 的 preapproved（控制台或 GitHub 上直接改）。規格站刪不了它。
 #
+# 關卡設定（腳手架 #188）：派工替廠主核准時，給 --setting 代替 --quote 與 --source。
+#   廠主把那一道設成自動，依據是設定，不是一句話。紀錄寫「依關卡設定」，**不寫成廠主原話**。
+#   只有派工用它。在對話裡代設核准照舊要原話。
+#
 # 用法：.factory/approve-spec.sh <feature> <requirements|design|tasks|all> --quote <廠主原話> --source <出處>
 #   例：.factory/approve-spec.sh board design --quote "design 可以" --source "Claude Code 對話，2026-12-04"
 #   例：.factory/approve-spec.sh board all --quote "知道，後面都先核准" --source "Claude Code 對話，2026-12-06"
@@ -43,17 +47,22 @@ usage="用法：$0 <feature> <requirements|design|tasks|all> --quote <廠主原�
 [[ $# -ge 2 ]] || fail "$usage"
 feature=$1 stage=$2
 shift 2
-quote="" source=""
+quote="" source="" setting=""
 while [[ $# -gt 0 ]]; do
   case $1 in
     --quote)  [[ $# -ge 2 ]] || fail "$usage"; quote=$2; shift 2 ;;
     --source) [[ $# -ge 2 ]] || fail "$usage"; source=$2; shift 2 ;;
+    --setting) [[ $# -ge 2 ]] || fail "$usage"; setting=$2; shift 2 ;;
     *) fail "$usage" ;;
   esac
 done
 [[ $stage =~ ^(requirements|design|tasks|all)$ ]] || fail "「$stage」不是一道核准。只有 requirements、design、tasks，或預先核准的 all"
-[[ -n ${quote//[[:space:]]/} ]] || fail "少了 --quote。代設核准一定要有廠主的原話"
-[[ -n ${source//[[:space:]]/} ]] || fail "少了 --source。原話是在哪裡說的"
+if [[ -n ${setting//[[:space:]]/} ]]; then
+  [[ -z $quote$source ]] || fail "--setting 不能跟 --quote、--source 一起給。依據只有一個"
+else
+  [[ -n ${quote//[[:space:]]/} ]] || fail "少了 --quote。代設核准一定要有廠主的原話"
+  [[ -n ${source//[[:space:]]/} ]] || fail "少了 --source。原話是在哪裡說的"
+fi
 
 spec_git_init "$feature"
 main_root=$root
@@ -118,14 +127,14 @@ cd -- "$tree"
 spec_git_on_target
 version=$(git log -1 --format='%h' -- "$dir")
 
-python3 - "$dir/spec.json" "$stage" "$quote" "$source" <<'PY'
+python3 - "$dir/spec.json" "$stage" "$quote" "$source" "$setting" <<'PY'
 import json, sys
 from datetime import datetime, timezone
-path, stage, quote, source = sys.argv[1:5]
+path, stage, quote, source, setting = sys.argv[1:6]
 d = json.load(open(path, encoding="utf-8"))
 now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 if stage == "all":
-    d["preapproved"] = {"quote": quote, "source": source, "at": now}
+    d["preapproved"] = {"setting": setting, "at": now} if setting else {"quote": quote, "source": source, "at": now}
     for a in (d.get("approvals") or {}).values():
         if a.get("generated"):
             a["approved"] = True
@@ -139,30 +148,45 @@ PY
 
 what="核准 $stage"
 [[ $stage != all ]] || what="預先核准，後面每一道寫完就算核准"
-msg="#$issue 規格：$what（代設）
+if [[ -n $setting ]]; then
+  msg="#$issue 規格：$what（依關卡設定）
+
+依據：$setting
+核准的版本：$version"
+else
+  msg="#$issue 規格：$what（代設）
 
 廠主原話：$quote
 出處：$source
 核准的版本：$version"
+fi
 
 spec_git_commit_push "$msg" "$stage"
 
 body=$(mktemp)
 trap 'rm -f -- "$body"; git -C "$main_root" worktree remove --force "$tree" 2>/dev/null || true' EXIT
 {
-  if [[ $stage == all ]]; then
+  if [[ -n $setting ]]; then
+    if [[ $stage == all ]]; then
+      echo "**預先核准**（依關卡設定）：後面寫出來的每一道都算核准，規格站一路寫完，不再停。"
+    else
+      echo "**核准（依關卡設定）：\`$stage\`**"
+    fi
+  elif [[ $stage == all ]]; then
     echo "**預先核准**：廠主看過嚴重性之後確認。後面寫出來的每一道都算核准，規格站一路寫完，不再停。"
   else
     echo "**代設核准：\`$stage\`**"
   fi
   echo
-  echo "廠主原話："
-  echo
-  printf '%s\n' "$quote" | sed 's/^/> /'
-  echo
+  if [[ -z $setting ]]; then
+    echo "廠主原話："
+    echo
+    printf '%s\n' "$quote" | sed 's/^/> /'
+    echo
+  fi
   echo "| | |"
   echo "|---|---|"
-  echo "| 出處 | $source |"
+  if [[ -n $setting ]]; then echo "| 依據 | $setting |"; else echo "| 出處 | $source |"; fi
   echo "| 核准的版本 | $version |"
   echo "| 核准的 commit | $(git log -1 --format='%h') |"
   echo

@@ -240,6 +240,8 @@ skill 裡寫「不要改 `fac-*`」是 skill 層 —— 它依賴工人記得。
 
 **預先核准是唯一的例外，而且例外的開關也在廠主那一側。** origin 上那一版有 `preapproved` 時，`push-spec.sh` 准規格站把寫出來的那一道一起設成 `true`；還沒寫出來的照樣不准，`preapproved` 本身它改不了也刪不了。寫 `preapproved` 的只有 `approve-spec.sh <feature> all`。
 
+**關卡的標籤也一樣。** `fac-gate-*` 決定一筆任務停不停，而工人拿得到 `gh issue edit`。工人結束時派工比一次，這一筆的套餐標籤變了就改回去，`fac-gate-reviewed` 一律撕掉（腳手架 #188）。它擋不到工人改別筆任務的標籤：同一個權杖，GitHub 上分不出是誰貼的。
+
 廠主不在控制台時，核准走另一支 `.factory/approve-spec.sh`。它不在規格站的清單上。它只准把一道的 `approved` 從 `false` 改成 `true`，那一道要已經寫出來、前一道要已經核准，而且一定要帶廠主原話與出處。原話進 commit 訊息，也貼到任務上。兩支推的那一段共用 `.factory/spec-git.sh`，檢查只寫一份。
 | `factory-checks` 在預設分支上對 `specs/` 的 push 補跑一次 | 「預設分支一定過了 CI」事後成立。紅了在 commit 上看得到 |
 
