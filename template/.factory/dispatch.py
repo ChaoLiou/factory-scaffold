@@ -636,7 +636,11 @@ def make_worktree(factory: Path, conf, number: int, skill: str = "fac-implement"
 
     1. 上一輪留下、沒 commit 的 worktree：接著用。成果不丟（腳手架 #21）。
     2. PR 分支已經在 GitHub 上：從它開。這是退回的一輪，在既有 PR 上修（#16）。
-    3. 都沒有：從預設分支開新的。
+    3. 都沒有：從 GitHub 上的預設分支開新的。
+
+    本機分支沒有自己的 commit 的話，不沿用它，從 GitHub 上的預設分支重開。
+    它停在上一次開的那一刻，讀不到之後合併的規格（腳手架 #183）。
+    新的也不從主 checkout 的 HEAD 開：主 checkout 上有工人在跑時派工不 pull，HEAD 可能是舊的。
     """
     root = (conf.get("isolation") or {}).get("worktree_root") or ""
     if not root or root.startswith("{{"):
@@ -669,11 +673,15 @@ def make_worktree(factory: Path, conf, number: int, skill: str = "fac-implement"
         else:
             print(f"       PR 分支已經在 GitHub 上，從 {upstream} 開。這是退回的一輪")
             git(["worktree", "add", "-B", branch, str(tree), upstream], factory)
-    elif local:
-        print(f"       本機已有 {branch}，從它開")
-        git(["worktree", "add", str(tree), branch], factory)
     else:
-        git(["worktree", "add", "-b", branch, str(tree)], factory)
+        base_ref = f"origin/{default_branch(factory)}"
+        if local and git(["merge-base", "--is-ancestor", branch, base_ref], factory, check=False).returncode != 0:
+            print(f"       本機已有 {branch}，有自己的 commit，從它開")
+            git(["worktree", "add", str(tree), branch], factory)
+        else:
+            if local:
+                print(f"       本機的 {branch} 沒有自己的 commit，從 {base_ref} 重開")
+            git(["worktree", "add", "-B", branch, str(tree), base_ref], factory)
     return tree
 
 
@@ -2285,6 +2293,14 @@ def one_round(factory: Path, conf, action, jobs, state, outcomes, worker, ap=Non
             cwd = tree
             print(f"       worktree {tree}")
             if skill == "fac-implement":
+                block = block_of(factory, number)
+                if block and not (tree / "specs" / block[0] / "tasks.md").is_file():
+                    # 規格拆出的一塊，worktree 裡卻沒有那份規格：規格 PR 還沒合併，或 worktree 從舊的
+                    # 預設分支開。派了實作站只會讀不到規格、停下來（腳手架 #183）。不記簽名，下一次重排再看。
+                    print(f"       worktree 裡沒有 specs/{block[0]}/。等規格進預設分支，這一輪不派")
+                    drop_worktree(factory, tree)
+                    mark_done(factory, key)
+                    continue
                 if not install(factory, tree, conf, skill):
                     drop_worktree(factory, tree)
                     mark_done(factory, key)
@@ -2293,7 +2309,7 @@ def one_round(factory: Path, conf, action, jobs, state, outcomes, worker, ap=Non
                 if pr:
                     rework = (pr, remote_head(factory, number))
                 write_autopilot_note(tree, ap if autopilot_covers(factory, ap, number, labels) else None)
-                write_block_note(tree, block_of(factory, number))
+                write_block_note(tree, block)
         elif skill in VERIFY_TREE:
             tree = make_verify_tree(factory, conf, number)
             if tree is None:

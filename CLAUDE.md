@@ -545,6 +545,13 @@ factory-console 回報的五筆。
 | **升級照腳手架的 git 帶執行權限**，用 `git add --chmod` 寫進 index | WSL 上 core.fileMode 關著，磁碟上 chmod 了 git 也不記。`trace-stats.py` 因此在工廠裡不能執行（#179） |
 | **GitHub 額度低於 `dispatch.github_min_remaining`（預設 500）就不派新的工人**，印幾點重置 | 派工、工人、控制台共用帳號的額度。用光了整座工廠一起停，還被印成「讀不到 blocked-by」（#180） |
 
+升級之後 factory-console 回報的兩筆。
+
+| 決定 | 理由 |
+|---|---|
+| 共用的 `.py` 工具在允許清單裡**兩種寫法都列**：`.factory/x.py` 與 `python3 .factory/x.py` | 模型習慣在 `.py` 前面加 `python3`。只列一種，上線站六筆擋五筆。靠架構，不靠模型記得（#182） |
+| 實作站的 worktree **從 GitHub 上的預設分支開**；本機分支沒有自己的 commit 就重開。規格拆出的一塊，**worktree 裡沒有那份規格就不派** | 原本從主 checkout 的 HEAD 開、沿用舊的本機分支，子任務讀不到剛合併的規格，停成待裁決（#183） |
+
 ---
 
 ## 第一座工廠：第 1 站的答案
