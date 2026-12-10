@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 #
-# 規格站唯一拿得到的 git。把 specs/<feature>/ commit 並 push 到預設分支。
+# 規格站唯一拿得到的 git。把 specs/<feature>/ commit 並 push 到 spec/<任務編號>。
+# 三道核准完（phase 是 implementing 或 done），開一個 PR 到預設分支，派工合併（腳手架 #172）。
 # **整檔共用，腳手架維護。雜湊守它。**
 #
 # 為什麼包成一支腳本，不直接給 Bash(git:*)：
@@ -10,14 +11,15 @@
 #
 # 它做的事，依序：
 #   1. 驗 <feature> 是一個目錄名，不是路徑。specs/<feature>/spec.json 要存在。
-#   2. 確認在預設分支上，而且本機沒有還沒推的 commit。有就停 —— 不替廠主推他的東西。
+#   2. 確認在 spec/<issue> 上（派工開的 worktree），而且本機沒有還沒推的 commit。有就停。
 #   3. 有 --remove 就刪掉 ui/ 底下那幾個檔案。只准 ui/，不准別的。
 #   4. 有改動才蓋 spec.json 的 updated_at。工人沒有時鐘，它寫的時間是猜的。
 #   5. 只 commit specs/<feature>/，連同 ui/ 底下的畫面方案。暫存區裡別的東西原樣留著。
-#   6. 落後 origin 就先 rebase。衝突就停，不猜。
+#   6. 落後 origin/spec/<issue> 就先 rebase。衝突就停，不猜。
 #   7. 再確認一次要推的只有 specs/<feature>/。不是就停。
 #   8. 再確認一次要推的那一版沒有改任何一道的 approved。改了就停。
-#   9. push，並把 GitHub 回的「繞過了哪些規則」照實印出來。
+#   9. push 到 spec/<issue>，並把 GitHub 回的「繞過了哪些規則」照實印出來。
+#  10. phase 是 implementing 或 done、而這條分支還沒有開著的 PR，就開一個。沒有改動也看這一步。
 #
 # 第 1、2 步與第 5 步以後在 spec-git.sh，approve-spec.sh 也用同一份。
 #
@@ -25,12 +27,15 @@
 # 規格站寫得了 spec.json，所以它改得到 approved。擋在這裡就是架構層：
 # 它推得上去的只有這一支，而這一支不推改了核准的版本。
 #
-# 第 9 步是腳手架 #41。推預設分支會繞過「要走 PR」與「要過 factory-checks」，
-# 廠主 2026-12-02 接受了這兩條。開了 merge queue 還會繞過「要走 merge queue」，
-# 廠主 2026-12-10 接受了這一條，理由相同（腳手架 #165）。接受不等於看不見：繞過的規則一律印出來，
-# 進動作紀錄。**繞過的規則不在這三條裡就 exit 1** —— 那時已經推上去了，
-# 但派工看到非零會在任務上留言，廠主看得到。規則變多了要有人決定接不接受，不是這支腳本。
-# 推上去的規格會在預設分支上補跑 factory-checks，見 .github/workflows/factory-checks.yml。
+# 第 9 步是腳手架 #41。原本規格直推預設分支，繞過「要走 PR」「要過 factory-checks」「要走 merge queue」
+# （廠主 2026-12-02、2026-12-10 接受）。腳手架 #172 起規格寫在 spec/<issue>，不繞過任何規則。
+# 繞過的檢查照樣留著：推到分支還被回「Bypassed」，表示有人對 spec/* 加了規則，要有人決定。
+#
+# 第 10 步是腳手架 #172。規格在分支上寫完三道、核准完，合併一次進預設分支。
+# 每推一道就直推預設分支的話，merge queue 裡的 PR 每次被踢，CI 每次補跑整套。
+# PR 只碰 specs/，CI 走快速通道，幾秒鐘。不派審查站與驗證站：規格的關卡是 approved。
+# 派工看到三道都核准了的規格 PR 就合併，子任務等它合併才開工 —— 它們要從預設分支讀到規格。
+# 合併之後再改規格（收尾把 phase 改成 done），同一條路再開一個 PR。
 #
 # 沒有改動就什麼都不做，exit 0。派工會重跑，這一步要冪等。見 docs/factory.md 5.5.4。
 #
@@ -62,15 +67,46 @@ while [[ $# -gt 0 ]]; do
 done
 
 spec_git_init "$feature"
+[[ -f $dir/spec.json ]] || fail "找不到 $dir/spec.json"
 
-msg=$(python3 -c '
+read -r issue phase < <(python3 -c '
 import json, sys
 d = json.load(open(sys.argv[1], encoding="utf-8"))
 issue, phase = d.get("issue"), d.get("phase")
 if not isinstance(issue, int) or not phase:
     sys.exit("spec.json 少了 issue 或 phase。派工靠 issue 找到它，不填不推")
-print(f"#{issue} 規格：{phase}")
+print(issue, phase)
 ' "$dir/spec.json") || exit 1
+[[ -n ${issue:-} ]] || fail "spec.json 少了 issue 或 phase。派工靠 issue 找到它，不填不推"
+msg="#$issue 規格：$phase"
+
+spec_git_target "$issue"
+spec_git_on_target
+
+# 三道核准完，開 PR 到預設分支。已經開著就不開。派工合併它（腳手架 #172）。
+open_pr() {
+  local now pr body
+  now=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1], encoding="utf-8")).get("phase", ""))' "$dir/spec.json")
+  [[ $now == implementing || $now == done ]] || return 0
+  git rev-parse --verify --quiet "refs/remotes/origin/$target" >/dev/null || return 0
+  git merge-base --is-ancestor "origin/$target" "origin/$branch" && return 0
+  pr=$(gh pr list --head "$target" --state open --json number --jq '.[0].number // empty')
+  if [[ -n $pr ]]; then
+    echo "push-spec：$target 的 PR #$pr 已經開著"
+    return 0
+  fi
+  mkdir -p .factory/tmp
+  body=".factory/tmp/push-spec-pr-$issue.md"
+  {
+    echo "規格 #$issue 的 \`$feature\`，phase \`$now\`。"
+    echo
+    echo "由 \`.factory/push-spec.sh\` 開的（腳手架 #172）。三道核准在 \`$dir/spec.json\`，關卡是它，不是這個 PR。"
+    echo "派工看到三道都核准了就合併。不派審查站與驗證站。只碰 \`specs/\`，CI 走快速通道。"
+  } > "$body"
+  pr=$(gh pr create --base "$branch" --head "$target" --title "#$issue 規格：$feature" --body-file "$body") \
+    || fail "推上去了，但開不了 PR。派工下一輪看到 phase 是 $now 會再叫規格站；或手動開 $target → $branch"
+  echo "push-spec：開了 $pr"
+}
 
 # 刪淘汰的方案。全部驗過才動手：一個不合格就一個都不刪。
 # 路徑是相對 ui/ 的。不准絕對路徑、不准 ..、不准點開頭的段 —— 只能落在 ui/ 底下。
@@ -92,6 +128,7 @@ done
 # 先看有沒有改動，再蓋時間。反過來的話，蓋時間本身就是一個改動，重跑永遠不會是空的。
 if [[ -z $(git status --porcelain -- "$dir") ]]; then
   echo "push-spec：$dir 沒有改動，不 commit"
+  open_pr
   exit 0
 fi
 
@@ -107,3 +144,4 @@ with open(path, "w", encoding="utf-8") as f:
 ' "$dir/spec.json"
 
 spec_git_commit_push "$msg"
+open_pr

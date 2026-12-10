@@ -792,16 +792,31 @@ L1 與 L2 要重新看這一節。**它依賴「審查關卡的人看得懂 diff
 
 | 誰 | 寫或讀 | 讓兩邊一致的那一步 |
 |---|---|---|
-| 規格站 | 寫工作目錄 | **寫完一道就 commit 並 push。** 透過 `.factory/push-spec.sh`，只推 `specs/<feature>/` |
-| 控制台的核准與退回 | 寫預設分支 | 已經在 GitHub 上 |
-| 代設核准。廠主不在控制台時 | 寫預設分支 | 透過 `.factory/approve-spec.sh`，只改一道的 `approved`，帶廠主原話 |
-| 派工 | 讀工作目錄 | **`run` 自己先 `pull --ff-only`。** 工作目錄有改動就不 pull，印出來 |
+| 規格站 | 寫自己的 worktree，停在 `spec/<任務編號>` | **寫完一道就 commit 並 push 到那條分支。** 透過 `.factory/push-spec.sh`，只推 `specs/<feature>/` |
+| 控制台的核准與退回 | 寫預設分支。**要改成寫 `spec/<任務編號>`**，見下面 | 已經在 GitHub 上 |
+| 代設核准。廠主不在控制台時 | 寫 `spec/<任務編號>` | 透過 `.factory/approve-spec.sh`，只改一道的 `approved`，帶廠主原話。它在暫時的 worktree 裡改，不碰主 checkout |
+| 派工 | 讀還沒合併的 `origin/spec/<任務編號>`，沒有就讀主 checkout | **`run` 自己先 `fetch --prune` 與 `pull --ff-only`。** 工作目錄有改動就不 pull，印出來 |
 
 少了第一列，廠主在關卡上看不到新的那一道；少了第三列，派工看不到核准。第一筆真的任務兩邊都撞到，靠手動同步過關。
 
 第三列原本交給控制台。但第一座工廠的第一個產品**就是**控制台，它還不存在的時候核准照樣推到 GitHub，派工讀到的是舊的。讀 `spec.json` 的是派工，所以跟上 GitHub 也是派工的事。見腳手架 #2。
 
-推到預設分支繞過「要走 PR」的分支保護。廠主接受了，理由見 `security.md` 3.6.5。繞過的規則由 `push-spec.sh` 印出來，`factory-checks` 在預設分支上補跑，見同一節。
+**規格寫在分支上，核准完合併一次**（腳手架 #172）。2026-12-02 到 2026-12-10 規格直推預設分支。factory-console 一天直推 68 次，每一次都讓 merge queue 裡的 PR 被踢出來，也讓 `factory-checks` 補跑整套 build 和測試，約佔 CI 四成。廠主定的：「為啥不能是都在分支做 然後每次container起來都切到該分支 就像是我們人類多人開發一樣」。
+
+| 步驟 | 誰 | 在哪 |
+|---|---|---|
+| 寫三道 | 規格站 | `spec/<任務編號>`。派工開 worktree，每一次都從 GitHub 上那一版開 |
+| 核准 | 廠主、`approve-spec.sh`、autopilot | 同一條分支 |
+| 開子任務、`phase` 改成 `implementing` | 規格站 | 同一條分支。`push-spec.sh` 看到 `implementing` 就開 PR |
+| 合併 | **派工** | 只碰 `specs/`、三道都核准、CI 綠、沒有衝突就合併；開了 merge queue 就送進隊列 |
+| 子任務開工 | 實作站 | 等母任務的規格 PR 合併。派工看 `spec/<母任務>` 還在不在，不用掛 blocked-by |
+| 收尾，`phase` 改成 `done` | 規格站 | 從預設分支開新的 `spec/<任務編號>`，同一條路再開一個 PR |
+
+派工合併規格 PR **不是**代按關卡。關卡是三道 `approved`，合併只是把核准完的規格放進預設分支。要廠主再按一次，等於核准要兩個動作 —— 那正是 2026-12-02 不開 PR 的理由。驗證關卡的合併照舊不進派工（5.5.5.3）。
+
+規格 PR 只碰 `specs/`，`factory-checks` 走快速通道，幾秒鐘結束，不建映像也不跑 `checks.json`。只改 `docs/` 的 PR 也一樣。見 `.factory/ci.py scope`。
+
+**控制台還要改。** 它現在只讀預設分支的 `specs/`，核准也 commit 到預設分支。改好之前，寫到一半的規格在控制台上看不到，核准走 `approve-spec.sh` 或 autopilot。那是產品的改動，在控制台那座工廠開任務。
 
 ### 5.5.3 標籤名字與站名不一定一樣
 
@@ -1063,7 +1078,7 @@ GitHub 的 merge queue 解這件事，但兩個前提：
 
 **直接推預設分支會打斷隊列。** base 一變，隊列重建每一個 merge group，跑到一半的 CI 被取消。派工看到是取消就自己重排（5.5.6）。另外 `factory-checks.yml` 的 `push` 排除 `gh-readonly-queue/**`，concurrency 的 group 帶事件名：merge group 也是一個分支，推上去觸發 `push`，那一份 job 被跳過，卻在同一個 group 裡把 `merge_group` 那一份取消掉（factory-console #537，腳手架 #168）。
 
-**加了規則，回頭對一次誰直接推預設分支。** `push-spec.sh`、`approve-spec.sh`、`push-log.sh` 繞過的規則不在 `spec-git.sh` 的清單裡就 exit 1。開 queue 多了「要走 merge queue」，清單沒跟上，factory-console 一晚停了 5 筆規格（腳手架 #165）。清單現在是三條：要走 PR、要過 `factory-checks`、要走 merge queue。
+**加了規則，回頭對一次誰直接推預設分支。** 現在只剩 `push-log.sh` 與控制台的核准（腳手架 #172 之後規格推到 `spec/<任務編號>`）。它們繞過的規則不在 `spec-git.sh` 的清單裡就 exit 1。開 queue 多了「要走 merge queue」，清單沒跟上，factory-console 一晚停了 5 筆規格（腳手架 #165）。清單現在是三條：要走 PR、要過 `factory-checks`、要走 merge queue。
 
 repo 搬過家的話，`gh api` 的 `{owner}/{repo}` 會解成舊的路徑。`GET` 跟得過去，`PUT` 與 `PATCH` 只拿到 307。改設定時寫新的路徑。
 

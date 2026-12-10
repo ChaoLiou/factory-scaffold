@@ -9,13 +9,13 @@
 #
 # 它做的事，依序：
 #   1. 驗 <feature> 與 <道>。原話與出處都要有。
-#   2. 確認在預設分支上、本機沒有還沒推的 commit。跟 push-spec.sh 同一份，在 spec-git.sh。
-#   3. specs/<feature>/ 在工作目錄有改動就停。廠主核准的是 GitHub 上那一版，不是本機改到一半的。
+#   2. 找規格在哪：還沒合併的 spec/<n> 分支上有 specs/<feature>/ 就是它，不然是預設分支（腳手架 #172）。
+#   3. 在 .factory/tmp/ 開一個暫時的 worktree，停在那一版。不碰你的工作目錄，也不管你在哪個分支上。
 #   4. 那一道要已經寫出來（generated 是 true），前面每一道都要已經核准。
 #      還沒寫出來的那一道，只有走預先核准（all）才核准得了。見下面。
 #   5. 已經核准了就什麼都不做，exit 0。重跑要冪等。
 #   6. 只改那一道的 approved，蓋 updated_at。commit 訊息帶廠主原話與出處。
-#   7. push 之前再比一次：要推的那一版只有那一道的 approved 從 false 變成 true。
+#   7. push 之前再比一次：要推的那一版只有那一道的 approved 從 false 變成 true。推到 spec/<n>，不推預設分支。
 #   8. 在任務上留言：原話、出處、核准的是哪一個 commit 的那一版。
 #
 # 第 8 步失敗的話核准已經推上去了。exit 1 並印出要貼的內文，讓人手動補。
@@ -56,12 +56,21 @@ done
 [[ -n ${source//[[:space:]]/} ]] || fail "少了 --source。原話是在哪裡說的"
 
 spec_git_init "$feature"
+main_root=$root
 
-[[ -z $(git status --porcelain -- "$dir") ]] \
-  || fail "$dir 在工作目錄有還沒推的改動。廠主核准的是 GitHub 上那一版。先推或先丟掉，再核准"
+# 規格在哪。還沒合併的 spec/* 分支優先 —— 寫到一半的規格只在那裡（腳手架 #172）。
+from=""
+while IFS= read -r ref; do
+  [[ -n $ref ]] || continue
+  git merge-base --is-ancestor "$ref" "origin/$branch" && continue
+  git cat-file -e "$ref:$dir/spec.json" 2>/dev/null || continue
+  from=$ref
+  break
+done < <(git for-each-ref --format='%(refname:short)' 'refs/remotes/origin/spec/')
+[[ -n $from ]] || from="origin/$branch"
 
-# 工作目錄乾淨，但可能落後 origin —— 控制台可能剛退回。讀 origin 上的那一版來判斷。
-state=$(git show "origin/$branch:$dir/spec.json" 2>/dev/null) || fail "origin/$branch 上沒有 $dir/spec.json。還沒推上去的規格不能核准"
+# 讀推上去的那一版來判斷，不讀工作目錄。
+state=$(git show "$from:$dir/spec.json" 2>/dev/null) || fail "$from 上沒有 $dir/spec.json。還沒推上去的規格不能核准"
 verdict=$(python3 - "$stage" 3<<<"$state" <<'PY'
 import json, os, sys
 stage = sys.argv[1]
@@ -97,8 +106,16 @@ if [[ $verdict == already ]]; then
 fi
 issue=$verdict
 
-# 跟上 origin。工作目錄乾淨、本機沒有多的 commit，所以這一步只會是快轉。
-git merge --quiet --ff-only "origin/$branch" || fail "跟不上 origin/$branch。停下來"
+spec_git_target "$issue"
+# 在暫時的 worktree 裡改，停在基準那一版，HEAD 是 detached。推完就拿掉。
+# 規格站的 worktree 可能正停在 spec/<n> 上，同一條分支不能在兩個 worktree 都 checkout。
+tree="$main_root/.factory/tmp/approve-$feature-$$"
+git worktree add --quiet --detach "$tree" "$base" || fail "開不了暫時的 worktree"
+trap 'git -C "$main_root" worktree remove --force "$tree" 2>/dev/null || true' EXIT
+SPEC_GIT_ROOT=$tree SPEC_GIT_KEEP="$main_root/.factory/tmp" SPEC_GIT_DETACHED=1
+export SPEC_GIT_KEEP
+cd -- "$tree"
+spec_git_on_target
 version=$(git log -1 --format='%h' -- "$dir")
 
 python3 - "$dir/spec.json" "$stage" "$quote" "$source" <<'PY'
@@ -131,7 +148,7 @@ msg="#$issue 規格：$what（代設）
 spec_git_commit_push "$msg" "$stage"
 
 body=$(mktemp)
-trap 'rm -f -- "$body"' EXIT
+trap 'rm -f -- "$body"; git -C "$main_root" worktree remove --force "$tree" 2>/dev/null || true' EXIT
 {
   if [[ $stage == all ]]; then
     echo "**預先核准**：廠主看過嚴重性之後確認。後面寫出來的每一道都算核准，規格站一路寫完，不再停。"

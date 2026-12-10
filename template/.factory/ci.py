@@ -19,7 +19,13 @@
 指令跑在工人的映像裡，產品技術的執行環境由 .factory/worker/Dockerfile 的基底映像帶。
 CI 機器上什麼都沒裝，映像裡有什麼就是什麼。
 
+只改文件的改動走快速通道（腳手架 #172）：改動全部在 specs/ 與 docs/ 底下時，
+不建映像、不跑 checks.json，只跑 docs 那幾條檢查，幾秒鐘結束。required check 照樣回報。
+規格與帳本一天改幾十次，每次補跑整套 build 和測試，約佔 CI 四成。
+
 用法：
+    ci.py scope --event <事件> --base <sha>  判斷走哪一條。把 full=true／false 寫進 $GITHUB_OUTPUT
+    ci.py docs                              快速通道：specs/ 底下的 json 解析得了，spec.json 形狀對
     ci.py build [--claude-version <版本>]   建工人的映像。基底讀 factory.json
     ci.py build --github-output             不建，把映像名、build context、build args 寫進 $GITHUB_OUTPUT。
                                             factory-checks.yml 拿它們給 buildx，用 GitHub Actions 的快取建（腳手架 #126）
@@ -200,11 +206,89 @@ def run(argv):
     return 1 if red else 0
 
 
+# 只改這兩處就走快速通道。其他任何一個檔案（包括 .factory/ 與 .github/）都跑整套。
+DOCS_ONLY = ("specs/", "docs/")
+# push 到預設分支的改動，PR 或 merge queue 已經跑過整套。只有工人的映像要在預設分支上建一次，
+# 快取才給之後的每一個 PR 用（腳手架 #126）。所以 push 只在動到這幾處時跑整套。
+PUSH_FULL = (".factory/worker/", ".factory/factory.json")
+SPEC_STAGES = ("requirements", "design", "tasks")
+
+
+def changed(base):
+    """base 到 HEAD 改了哪些檔案。算不出來回 None。"""
+    if not base or set(base) == {"0"}:
+        return None
+    done = subprocess.run(["git", "diff", "--name-only", base, "HEAD"], cwd=ROOT, capture_output=True, text=True)
+    if done.returncode != 0:
+        print(f"ci：算不出 {base[:7]} 到 HEAD 改了什麼：{done.stderr.strip()}", flush=True)
+        return None
+    return [l for l in done.stdout.splitlines() if l.strip()]
+
+
+def scope(argv):
+    """走整套還是快速通道。算不出來一律整套 —— 不確定就走貴的那一條。"""
+    event = argv[argv.index("--event") + 1] if "--event" in argv else ""
+    base = argv[argv.index("--base") + 1] if "--base" in argv else ""
+    files = changed(base) if event in ("pull_request", "merge_group", "push") else None
+    if files is None:
+        full, why = True, f"{event or '手動'}：算不出改了什麼"
+    elif event == "push":
+        hit = [f for f in files if f.startswith(PUSH_FULL)]
+        full = bool(hit)
+        why = f"push 動到工人的映像：{'、'.join(hit[:3])}" if hit else \
+            f"push 的 {len(files)} 個檔案已經在 PR 或 merge queue 跑過整套"
+    else:
+        other = [f for f in files if not f.startswith(DOCS_ONLY)]
+        full = bool(other) or not files
+        why = f"改到 {'、'.join(other[:3])}" + ("……" if len(other) > 3 else "") if other else \
+            (f"{len(files)} 個檔案全部在 specs/、docs/ 底下" if files else "沒有改動")
+    print(f"ci：{'整套' if full else '快速通道'}。{why}", flush=True)
+    out = os.environ.get("GITHUB_OUTPUT")
+    if out:
+        with open(out, "a", encoding="utf-8") as f:
+            f.write(f"full={'true' if full else 'false'}\n")
+    return 0
+
+
+def docs(argv):
+    """快速通道的檢查。specs/ 底下每一個 json 解析得了，spec.json 的形狀對。
+
+    「approved 只有廠主能設」不在這裡查：CI 看不出誰改的。那一條擋在 push-spec.sh 與 approve-spec.sh，
+    規格站推得上去的只有那一支（腳手架 #52）。"""
+    bad = []
+    for path in sorted((ROOT / "specs").rglob("*.json")):
+        rel = path.relative_to(ROOT)
+        try:
+            d = json.loads(path.read_text(encoding="utf-8"))
+        except ValueError as e:
+            bad.append(f"{rel} 解析不了：{e}")
+            continue
+        if path.name != "spec.json":
+            continue
+        if not isinstance(d.get("issue"), int):
+            bad.append(f"{rel} 少了 issue，或它不是數字")
+        if not isinstance(d.get("phase"), str) or not d.get("phase"):
+            bad.append(f"{rel} 少了 phase")
+        approvals = d.get("approvals")
+        if not isinstance(approvals, dict):
+            bad.append(f"{rel} 少了 approvals")
+            continue
+        for stage in SPEC_STAGES:
+            a = approvals.get(stage) or {}
+            if a.get("approved") and not a.get("generated"):
+                bad.append(f"{rel} 的 {stage} 核准了，卻還沒寫出來")
+    for b in bad:
+        print(f"ci：{b}", flush=True)
+    print(f"ci：快速通道{'紅' if bad else '綠'}。" + ("" if bad else "specs/ 的 json 都解析得了，spec.json 形狀對"))
+    return 1 if bad else 0
+
+
 def main(argv):
-    if len(argv) < 2 or argv[1] not in {"build", "run"}:
+    cmds = {"build": build, "run": run, "scope": scope, "docs": docs}
+    if len(argv) < 2 or argv[1] not in cmds:
         print(__doc__)
         return 2
-    return build(argv[2:]) if argv[1] == "build" else run(argv[2:])
+    return cmds[argv[1]](argv[2:])
 
 
 if __name__ == "__main__":
