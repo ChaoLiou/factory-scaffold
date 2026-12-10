@@ -186,7 +186,7 @@ flowchart LR
 |---|---|---|
 | `.claude/skills/fac-*/SKILL.md` | **整個檔案** | 它們整檔都是腳手架的。只算標記之間的話，標記外面加的東西會躲過比對 |
 | `.factory/security.md` | 整個檔案 | 同上 |
-| `.factory/dispatch.py`、`.factory/tools.json` | 整個檔案 | 派工與工具權限是架構層。改了就等於改了每一站拿得到什麼 |
+| `.factory/dispatch.py`、`.factory/tools.json`、`.factory/gates.json` | 整個檔案 | 派工與工具權限是架構層。改了就等於改了每一站拿得到什麼 |
 | `.factory/push-spec.sh`、`.factory/spec-git.sh` | 整個檔案 | 規格站唯一拿得到的 git。工人寫不了它，雜湊再守一道。它不推改了 `approved` 的版本 |
 | `.factory/push-log.sh` | 整個檔案 | 監控站唯一拿得到的 git。只推 `docs/factory-log.md`，推的那一段用 `spec-git.sh` |
 | `.factory/approve-spec.sh` | 整個檔案 | 代設核准。只改一道的 `approved`，帶廠主原話留紀錄。規格站拿不到它 |

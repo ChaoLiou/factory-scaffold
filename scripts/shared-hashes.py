@@ -5,7 +5,7 @@
 
 1. `.claude/skills/fac-*/SKILL.md` → **整個檔案**。它們整檔都是腳手架的，
    升級時整批換。只算標記之間的話，標記外面加的東西會躲過比對。
-2. `.factory/security.md`、`.factory/dispatch.py`、`.factory/tools.json`、
+2. `.factory/security.md`、`.factory/dispatch.py`、`.factory/tools.json`、`.factory/gates.json`、
    `.factory/push-spec.sh`、`.factory/spec-git.sh`、`.factory/push-log.sh`、`.factory/approve-spec.sh`、`.factory/preview.sh`、`.factory/gh-events.py`、
    `.factory/ci.py`、`.factory/trace.py`、`.factory/trace-stats.py` 與 `.github/workflows/factory-checks.yml`
    → 整個檔案。腳手架出的，工廠不改。
@@ -33,6 +33,7 @@ WHOLE_FILE = [
     ".factory/security.md",
     ".factory/dispatch.py",
     ".factory/tools.json",
+    ".factory/gates.json",
     ".factory/push-spec.sh",
     ".factory/spec-git.sh",
     ".factory/push-log.sh",

@@ -66,6 +66,15 @@ LOCK_FILE = ".factory/dispatch-run.lock"
 CONTRACT_FILE = ".factory/contract.json"
 CHECKS_FILE = ".factory/checks.json"
 FACTORY_FILE = ".factory/factory.json"
+# 人要介入的五格與四個套餐（腳手架 #188）。共用的。這座工廠選了什麼在 factory.json 的 dispatch.gates。
+GATES_FILE = ".factory/gates.json"
+GATE_IDS = ("requirements", "design", "tasks", "review", "verify")
+# 沒設過 dispatch.gates 的工廠照舊：規格三道與驗證停，審查不單獨停（廠主合併時一起看）。
+LEGACY_GATES = {"requirements": "stop", "design": "stop", "tasks": "stop", "review": "auto", "verify": "stop"}
+ALL_STOP = {g: "stop" for g in GATE_IDS}
+ALL_AUTO = {g: "auto" for g in GATE_IDS}
+# 審查那一格停過的紀錄，放 dispatch-outcome.json 的這一格。同一個 head 只留言一次。
+REVIEW_HOLD_KEY = "review_gate"
 LEDGER = "docs/factory-log.md"
 
 # 要在隔離的 worktree 裡跑的站。
@@ -113,6 +122,9 @@ LIMIT_RE = re.compile(r"hit your .{0,40}limit|usage limit|rate limit", re.I)
 # factory.json 的 dispatch.limit_cooldown_minutes 有給就蓋過它。
 LIMIT_COOLDOWN_MINUTES = 15
 
+# 並行的位子最多開到幾個。設定隨時改得了，執行緒池開頭就要開夠（腳手架 #188）。
+PARALLEL_MAX = 32
+
 # 可以並行的站。實作站各在自己的 worktree，審查站只讀，
 # 驗證站有自己的 verify-<n> worktree 與自己的 container，只把證據搬回工廠（腳手架 #128）。
 # 數量看 factory.json 的 dispatch.parallel。其他站跑在主 checkout，一次一個。
@@ -136,6 +148,8 @@ WRITE_LOCK = threading.RLock()
 # 上線站不由標籤觸發：任務停在 fac-evidence，而它的 PR 合併了（腳手架 #110）。
 # 合併就是驗證關卡的點頭，所以那時候派工自己去問 PR，不等任何人換標籤。
 SHIP_LABEL = "fac-evidence"
+# 審查站的兩種產出。審查那一格要停的話停在這裡（腳手架 #188）。
+REVIEW_LABELS = ("fac-review-clean", "fac-review-flagged")
 # 簽名多帶這一段，跟「還在等廠主合併」的 fac-evidence 分得開。
 MERGED_MARK = "merged"
 
@@ -270,12 +284,21 @@ def status_label(labels):
     return found[0] if found else None
 
 
+# 這一次排任務時，每一筆開著的任務帶哪些標籤。算關卡時找主任務的標籤用，不再多問一次 GitHub。
+_OPEN_LABELS = {}
+# 任務 → 主任務的編號，0 是沒有。排任務時一起讀，不再一筆一筆問。
+_PARENTS = {}
+
+
 def plan(factory: Path):
     issues = gh(
         ["issue", "list", "--state", "open", "--limit", "200",
-         "--json", "number,title,labels"],
+         "--json", "number,title,labels,parent"],
         factory,
     )
+    _OPEN_LABELS.clear()
+    _OPEN_LABELS.update({i["number"]: [l["name"] for l in i["labels"]] for i in issues})
+    _PARENTS.update({i["number"]: (i.get("parent") or {}).get("number", 0) for i in issues if "parent" in i})
     jobs = []
     for issue in issues:
         label = status_label([l["name"] for l in issue["labels"]])
@@ -299,6 +322,58 @@ def load_factory(factory: Path):
         die("factory.json 的 worker.command 還沒填。\n"
             "建廠第 4 站該填它。見腳手架的 docs/factory-setup.md 第 3 節的驗收清單。")
     return d
+
+
+def fresh_conf(factory: Path, conf):
+    """每次排任務之前重讀 factory.json 的 dispatch（腳手架 #188）。接力跑很久，開頭讀的那一份會舊。
+
+    讀 fetch 下來的預設分支那一版，不讀工作目錄：主 checkout 上有工人時這一輪不 pull。
+    廠主在本機改了還沒 commit 的話照舊讀本機的，那是他正在試的。
+    只換 dispatch。worker 與 isolation 要跟磁碟上的腳本同一版。
+    讀到壞的就沿用手上那一份並印出來，不要整座停掉。"""
+    if git(["diff", "--quiet", "HEAD", "--", FACTORY_FILE], factory, check=False).returncode == 0:
+        shown = git(["show", f"origin/{default_branch(factory)}:{FACTORY_FILE}"], factory, check=False)
+        text = shown.stdout if shown.returncode == 0 else None
+    else:
+        text = None
+    try:
+        if text is None:
+            text = (factory / FACTORY_FILE).read_text(encoding="utf-8")
+        d = json.loads(text).get("dispatch")
+        if not isinstance(d, dict):
+            raise ValueError("沒有 dispatch")
+        new = {**conf, "dispatch": d}
+        problem = dispatch_problem(d)
+        if problem:
+            raise ValueError(problem)
+    except (OSError, ValueError, AttributeError) as e:
+        print(f"設定   factory.json 的 dispatch 讀不了：{e}。沿用上一份")
+        return conf
+    if d != conf.get("dispatch"):
+        print("設定   factory.json 的 dispatch 變了。這一次排任務起用新的，在跑的工人不受影響")
+    return new
+
+
+def dispatch_problem(d):
+    """dispatch 裡隨時會被改的那兩格寫壞了沒有。沒有回 None。"""
+    n = d.get("parallel", 1)
+    if isinstance(n, bool) or not isinstance(n, int) or n < 1:
+        return f"parallel 要是 1 以上的整數，現在是 {n!r}"
+    return gates_problem(d.get("gates"))
+
+
+def gates_problem(gates):
+    if gates is None:
+        return None
+    if not isinstance(gates, dict):
+        return "gates 要是一格一個值的物件"
+    odd = [k for k in gates if k not in GATE_IDS and k != "note"]
+    if odd:
+        return f"gates 有不認得的格子：{'、'.join(odd)}"
+    bad = [g for g in GATE_IDS if gates.get(g, "stop") not in ("stop", "auto")]
+    if bad:
+        return f"gates 的 {'、'.join(bad)} 只能是 stop 或 auto"
+    return None
 
 
 def worker_argv(template: str, skill: str, task: int):
@@ -947,7 +1022,8 @@ def write_autopilot_note(tree: Path, ap):
         "# autopilot 對這一筆生效\n\n"
         "派工寫的。規格三道是預先核准的，廠主沒有逐道看過。"
         "規格跟 code 對不上、而你有一個建議的選項時，照 fac-implement 3.1.3 做，不停下來。\n\n"
-        f"廠主原話：{quote}\n\n出處：{source}\n", encoding="utf-8")
+        + (f"依據：關卡設定。{source}\n" if quote is None else f"廠主原話：{quote}\n\n出處：{source}\n"),
+        encoding="utf-8")
     print(f"       autopilot 生效，寫了 {AUTOPILOT_FILE}")
 
 
@@ -1283,6 +1359,156 @@ def autopilot(conf):
     return a, None
 
 
+def gate_presets(factory: Path):
+    """套餐的標籤 → (名字, 五格)。讀不到回空的：那就沒有任何標籤蓋得過預設。"""
+    try:
+        d = json.loads((factory / GATES_FILE).read_text(encoding="utf-8"))
+        return {p["label"]: (p["name"], {g: p["gates"][g] for g in GATE_IDS}) for p in d["presets"]}
+    except (OSError, ValueError, KeyError, TypeError):
+        return {}
+
+
+def reviewed_label(factory: Path):
+    return load_json(factory, GATES_FILE).get("reviewed_label") or "fac-gate-reviewed"
+
+
+def parent_for_gates(factory: Path, number: int):
+    """主任務的編號，沒有回 0，讀不到回 None。parent_of 兩種都回空的，這裡要分開：
+    讀不到當成沒有的話，主任務設得比較嚴時會照預設放行。"""
+    if number in _PARENTS:
+        return _PARENTS[number]
+    done = subprocess.run(
+        ["gh", "issue", "view", str(number), "--json", "parent", "--jq", ".parent.number // 0"],
+        cwd=factory, capture_output=True, text=True,
+    )
+    if done.returncode != 0 or not done.stdout.strip().isdigit():
+        return None
+    _PARENTS[number] = int(done.stdout.strip())
+    return _PARENTS[number]
+
+
+def labels_of(factory: Path, number: int):
+    """這筆任務的標籤。排任務時讀過就用那一份。讀不到回 None。"""
+    if number in _OPEN_LABELS:
+        return _OPEN_LABELS[number]
+    done = subprocess.run(
+        ["gh", "issue", "view", str(number), "--json", "labels", "--jq", "[.labels[].name]"],
+        cwd=factory, capture_output=True, text=True,
+    )
+    return json.loads(done.stdout or "[]") if done.returncode == 0 else None
+
+
+def gates_for(factory: Path, conf, ap, number: int, labels):
+    """這一筆在五格上停不停（腳手架 #188）。回 {"gates": 五格, "ap": 派工替廠主過關卡時的依據}。
+
+    順序：任務自己的套餐標籤 → 主任務的 → factory.json 的 dispatch.gates → 舊的 dispatch.autopilot。
+    一筆帶兩個套餐標籤，每一格照嚴的。讀不到主任務就五格都停，這一輪不放行，下一輪再看。"""
+    presets = gate_presets(factory)
+    at, names, seen = number, labels, set()
+    while presets:
+        hit = [presets[n] for n in names if n in presets]
+        if hit:
+            gates = {g: "stop" if any(p[g] == "stop" for _, p in hit) else "auto" for g in GATE_IDS}
+            where = "這一筆" if at == number else f"主任務 #{at}"
+            return gate_result(conf, gates, f"{where}的套餐標籤：{'、'.join(n for n, _ in hit)}")
+        seen.add(at)
+        at = parent_for_gates(factory, at)
+        if at == 0 or at in seen:
+            break
+        names = labels_of(factory, at) if at else None
+        if names is None:
+            print(f"#{number:<5} 讀不到主任務的標籤，不知道關卡怎麼設。這一輪五格都停")
+            return gate_result(conf, dict(ALL_STOP), "讀不到主任務")
+    mine = (conf.get("dispatch") or {}).get("gates")
+    if mine is not None:
+        # 寫壞的設定 fresh_conf 擋掉了。一開頭就是壞的會走到這裡：五格都停。
+        gates = dict(ALL_STOP) if gates_problem(mine) else {g: mine.get(g, "stop") for g in GATE_IDS}
+        return gate_result(conf, gates, "factory.json 的 dispatch.gates")
+    if autopilot_covers(factory, ap, number, labels):
+        return {"gates": dict(ALL_AUTO), "ap": ap}
+    return {"gates": dict(LEGACY_GATES), "ap": None}
+
+
+def gate_result(conf, gates, where):
+    d = conf.get("dispatch") or {}
+    auto = "、".join(g for g in GATE_IDS if gates[g] == "auto") or "沒有"
+    return {"gates": gates, "ap": {
+        "setting": f"{where}。派工替廠主過的：{auto}",
+        "merge_method": d.get("merge_method") or (d.get("autopilot") or {}).get("merge_method", "merge"),
+    }}
+
+
+def gates_line(gates):
+    return "，".join(f"{g} {'停' if gates.get(g, 'stop') == 'stop' else '自動'}" for g in GATE_IDS)
+
+
+def hold_review(factory: Path, outcomes, number: int, label: str):
+    """審查那一格要廠主看。在任務上說一次，同一個 head 不重貼。"""
+    mine = outcomes.setdefault(REVIEW_HOLD_KEY, {}).setdefault(str(number), {})
+    key, head = str(number), remote_head(factory, number)
+    if mine.get("asked") == head:
+        return
+    seen = reviewed_label(factory)
+    tmp = factory / ".factory" / "tmp"
+    tmp.mkdir(parents=True, exist_ok=True)
+    path = tmp / f"review-gate-{number}.md"
+    path.write_text(
+        f"派工：審查站寫好風險說明了（`{label}`，`{head[:7]}`），等你看。\n\n"
+        f"- 可以往下走：在這一筆任務貼 `{seen}`。派工會派驗證站，並撕掉它。\n"
+        f"- 要改：把 `{label}` 換成 `fac-ready`，並在 PR 上寫要改什麼。\n", encoding="utf-8")
+    done = subprocess.run(["gh", "issue", "comment", key, "--body-file", str(path)],
+                          cwd=factory, capture_output=True, text=True)
+    if done.returncode == 0:
+        mine["asked"] = head
+        save_json(factory, OUTCOME_FILE, outcomes)
+
+
+def review_passed(factory: Path, outcomes, number: int, labels) -> bool:
+    """廠主看過這一輪的風險說明了沒：貼了標籤，或同一個 head 看過了。
+
+    標籤派驗證站時就撕掉。驗證站停下來、廠主把任務送回來時 head 沒變，不用再看一次。"""
+    if reviewed_label(factory) in labels:
+        return True
+    head = ((outcomes.get(REVIEW_HOLD_KEY) or {}).get(str(number)) or {}).get("passed")
+    return bool(head) and head == remote_head(factory, number)
+
+
+def edit_labels(factory: Path, number: int, add=(), remove=()):
+    args = [x for n in add for x in ("--add-label", n)] + [x for n in remove for x in ("--remove-label", n)]
+    return subprocess.run(["gh", "issue", "edit", str(number), *args],
+                          cwd=factory, capture_output=True, text=True).returncode == 0
+
+
+def guard_gate_labels(factory: Path, number: int, before, prefix=""):
+    """工人跑的那段時間，關卡的標籤被動過就改回去（腳手架 #188）。
+
+    工人拿得到 gh issue edit，而標籤決定這一筆停不停。只寫在 skill 裡，它就放寬得了自己的關卡。
+    派工分不出是工人還是廠主貼的（同一個帳號），所以一律改回去，並在任務上說：是廠主貼的就再貼一次。"""
+    presets, seen = set(gate_presets(factory)), reviewed_label(factory)
+    done = subprocess.run(
+        ["gh", "issue", "view", str(number), "--json", "labels", "--jq", "[.labels[].name]"],
+        cwd=factory, capture_output=True, text=True,
+    )
+    if done.returncode != 0:
+        print(f"{prefix}       讀不到標籤，沒有比關卡標籤有沒有被動過")
+        return
+    now = set(json.loads(done.stdout or "[]"))
+    was = set(before) & presets
+    add, drop = was - now, (now & presets) - was
+    if seen in now:
+        drop.add(seen)
+    if not add and not drop:
+        return
+    ok = edit_labels(factory, number, sorted(add), sorted(drop))
+    what = "、".join([f"撕掉 `{n}`" for n in sorted(drop)] + [f"貼回 `{n}`" for n in sorted(add)])
+    print(f"{prefix}       工人跑的時候關卡標籤變了。{what}{'' if ok else '，但改不動'}")
+    subprocess.run(
+        ["gh", "issue", "comment", str(number), "--body",
+         f"派工：工人在跑的時候，這一筆的關卡標籤變了。{what}{'。' if ok else '，**但改不動，要你手動改**。'}\n\n"
+         "工人不能改自己的關卡。是你改的話，現在再貼一次。"],
+        cwd=factory, capture_output=True, text=True)
+
+
 def autopilot_covers(factory: Path, ap, number: int, labels):
     """這筆任務在不在 autopilot 的範圍裡。條件看任務自己的標籤，沒有就看它的父任務 ——
     規格站拆出的子任務不帶廠主貼在原任務上的標籤。"""
@@ -1436,24 +1662,34 @@ def autopilot_ci_red(factory: Path, outcomes, held, number: int, d, bad):
 
 
 def autopilot_source(ap):
+    """派工替廠主過關卡的依據，(原話, 出處)。關卡設定沒有原話：記錄是那個 commit 或那張標籤。"""
+    if ap.get("setting"):
+        return None, ap["setting"]
     c = ap.get("confirmed") or {}
     return c.get("quote", "").strip(), f"factory.json 的 dispatch.autopilot（{c.get('source', '').strip() or '出處沒寫'}）"
 
 
-def autopilot_preapprove(factory: Path, ap, number: int):
-    """規格的三道由 autopilot 預先核准。走 approve-spec.sh，跟廠主自己預先核准同一條路，
+def basis_rows(ap):
+    quote, source = autopilot_source(ap)
+    if quote is None:
+        return f"| 依據 | 關卡設定。{source} |\n"
+    return f"| 廠主原話 | {quote} |\n| 出處 | {source} |\n"
+
+
+def autopilot_preapprove(factory: Path, ap, number: int, stage: str = "all"):
+    """規格由派工替廠主核准。stage 是 all 就是預先核准後面每一道，不然只核准那一道。走 approve-spec.sh，跟廠主自己預先核准同一條路，
     所以 spec.json 的 preapproved 與任務上的留言一樣都有，只是出處寫 autopilot。"""
     loc = spec_locate(factory, number)
     if loc is None:
         return False
     quote, source = autopilot_source(ap)
+    basis = ["--setting", source] if quote is None else ["--quote", quote, "--source", source]
     done = subprocess.run(
-        [str(factory / ".factory" / "approve-spec.sh"), loc[1], "all",
-         "--quote", quote, "--source", source],
+        [str(factory / ".factory" / "approve-spec.sh"), loc[1], stage, *basis],
         cwd=factory, capture_output=True, text=True,
     )
     if done.returncode != 0:
-        print(f"       autopilot 預先核准失敗：{(done.stderr or done.stdout).strip()[-400:]}")
+        print(f"       派工替廠主核准失敗：{(done.stderr or done.stdout).strip()[-400:]}")
         return False
     return True
 
@@ -1666,10 +1902,10 @@ def autopilot_merge(factory: Path, ap, number: int, outcomes=None):
     if not m:
         return "stop", "風險說明讀不出落在哪一格。判不出來就當右下角"
     if m.groups() == ("難撤銷", "大範圍"):
-        return "stop", "落在難撤銷 × 大範圍。這一格要你逐行讀 diff，autopilot 不合併"
+        return "stop", "落在難撤銷 × 大範圍。這一格要逐行讀 diff，autopilot 不合併。讀不了 diff 就找工程師看"
     method = ap.get("merge_method", "merge")
     if method not in ("merge", "squash", "rebase"):
-        return "stop", f"dispatch.autopilot.merge_method 是 {method}，只認 merge、squash、rebase"
+        return "stop", f"merge_method 是 {method}，只認 merge、squash、rebase"
     pr = str(d["number"])
     queue = merge_queue_on(factory, d.get("baseRefName") or "main")
     if queue:
@@ -1710,15 +1946,16 @@ def autopilot_merge(factory: Path, ap, number: int, outcomes=None):
         held.setdefault(str(number), {}).update(
             {"queued": head, "queued_at": asked.strftime("%Y-%m-%dT%H:%M:%SZ")})
     save_json(factory, OUTCOME_FILE, outcomes)
-    quote, source = autopilot_source(ap)
     cell = f"{m.group(1)} × {m.group(2)}"
     seen_note = f"對 `{head}` 錄的" if seen == head_full else \
         (f"對 `{seen[:7]}` 錄的。之後 `{head}` 只多了 autopilot 跟上 base 的合併，"
          f"那一段沒有人看過證據；CI 對 `{head}` 全綠")
     body = (f"派工：autopilot {'把' if queued else '合併了'} `{head}`{'排進 merge queue' if queued else ''}。\n\n"
             f"| | |\n|---|---|\n| 落在哪一格 | {cell} |\n| CI | 全綠 |\n"
-            f"| 證據 | {seen_note} |\n| 廠主原話 | {quote} |\n| 出處 | {source} |\n\n"
-            "這一筆沒有人在驗證關卡上看過。要停掉 autopilot，把 factory.json 的 dispatch.autopilot.enabled 改成 false。")
+            f"| 證據 | {seen_note} |\n{basis_rows(ap)}\n"
+            "這一筆沒有人在驗證關卡上看過。"
+            + ("要停下來看，把 factory.json 的 dispatch.gates.verify 改成 stop，或在任務上換一張套餐標籤。"
+               if ap.get("setting") else "要停掉 autopilot，把 factory.json 的 dispatch.autopilot.enabled 改成 false。"))
     tmp = factory / ".factory" / "tmp"
     tmp.mkdir(parents=True, exist_ok=True)
     path = tmp / f"autopilot-{number}.md"
@@ -1949,7 +2186,7 @@ def feedback_summary(factory: Path):
 
 def finish(factory: Path, conf, state, outcomes, job, prefix):
     """起一個工人，等它結束，判斷它怎麼結束的。並行時好幾個同時跑，寫檔要上鎖。"""
-    number, skill, sig, argv, cwd, tree, rework = job
+    number, skill, sig, argv, cwd, tree, rework, gate_labels = job
     key = str(number)
     try:
         code, tail, blocked = run_worker(argv, cwd, prefix)
@@ -1962,6 +2199,8 @@ def finish(factory: Path, conf, state, outcomes, job, prefix):
     # 工人怎麼結束的。看結束碼，也看任務有沒有往前（#6、#18）。
     at = now_utc()
     started = mark_done(factory, key)
+    # 先改回關卡標籤再判往前了沒：主迴圈下一次排任務就會照標籤放行。
+    guard_gate_labels(factory, number, gate_labels, prefix)
     sent_back = False
     if any(LIMIT_RE.search(l) for l in tail):
         # 用量上限發生在任何副作用之前。撤掉簽名，下一輪重派。
@@ -2099,8 +2338,13 @@ def main(argv):
     state = load_state(factory)
     outcomes = load_json(factory, OUTCOME_FILE)
     worker = os.environ.get("FAC_WORKER_CMD") or conf["worker"]["command"]
+    conf = fresh_conf(factory, conf)
     ap, ap_problem = autopilot(conf)
-    if ap_problem:
+    mine = (conf.get("dispatch") or {}).get("gates")
+    if mine is not None:
+        problem = gates_problem(mine)
+        print(f"關卡   {problem}。五格都停" if problem else f"關卡   {gates_line(mine)}。單一任務的套餐標籤蓋過它")
+    elif ap_problem:
         print(f"autopilot {ap_problem}")
     elif ap:
         print(f"autopilot 開著，範圍：{'整座工廠' if ap.get('when', 'all') == 'all' else '、'.join(ap['when']['labels'])}。"
@@ -2110,7 +2354,7 @@ def main(argv):
     # 再並行跑一批，等整批結束才重排。先做完的那一筆要陪最慢的那一筆等。
     # 現在一個工人結束就重排，空出的位子馬上補。還是同一個行程、同一把鎖，狀態檔只有它寫。
     # plan 只看一次。--only 是廠主點名一站：起那一個工人，等它結束，不重排。
-    pool = ThreadPoolExecutor(max_workers=parallel_of(conf) + 1) if action == "run" else None
+    pool = ThreadPoolExecutor(max_workers=PARALLEL_MAX + 1) if action == "run" else None
     running = {}
     results = []
     starts = 0
@@ -2135,6 +2379,9 @@ def main(argv):
                     break
                 settle(running, results)
                 continue
+            # 廠主隨時會改設定。fetch 之後、排任務之前重讀（腳手架 #188）。
+            conf = fresh_conf(factory, conf)
+            ap, _ = autopilot(conf)
             now_low = github_budget(factory, conf)
             if now_low:
                 if now_low != low:
@@ -2236,7 +2483,7 @@ def code_hash():
 
 
 def parallel_of(conf):
-    return max(1, int((conf.get("dispatch") or {}).get("parallel", 1) or 1))
+    return min(PARALLEL_MAX, max(1, int((conf.get("dispatch") or {}).get("parallel", 1) or 1)))
 
 
 def one_round(factory: Path, conf, action, jobs, state, outcomes, worker, ap=None, synced=True,
@@ -2258,11 +2505,12 @@ def one_round(factory: Path, conf, action, jobs, state, outcomes, worker, ap=Non
         if label == SHIP_LABEL:
             # 上線站的觸發是「廠主合併了 PR」，不是標籤（腳手架 #110）。
             pr = pr_state(factory, number)
-            if pr == "OPEN" and autopilot_covers(factory, ap, number, labels):
+            rule = gates_for(factory, conf, ap, number, labels) if pr == "OPEN" else None
+            if rule and rule["gates"]["verify"] == "auto":
                 if action != "run":
                     note = f"autopilot 會看能不能合併。{note}"
                 else:
-                    verdict, why = autopilot_merge(factory, ap, number, outcomes)
+                    verdict, why = autopilot_merge(factory, rule["ap"], number, outcomes)
                     if verdict == "merged":
                         print(f"#{number:<5} {label:22} autopilot 合併了 PR（{why}）")
                         pr = "MERGED"
@@ -2290,19 +2538,29 @@ def one_round(factory: Path, conf, action, jobs, state, outcomes, worker, ap=Non
             continue
         spec = spec_for(factory, number) if skill == "fac-spec" else None
         waiting = spec_waiting(spec) if spec else None
-        if waiting and spec.get("hold") and ap:
+        rule = gates_for(factory, conf, ap, number, labels) if waiting else None
+        if waiting and spec.get("hold") and rule["gates"][waiting] == "auto":
             # 規格站要廠主逐條答的那一道（例如偏離原稿，fac-spec 3.4.1）。autopilot 不替他答（腳手架 #120）。
             print(f"#{number:<5} {label:22} 不派工。待核准 {waiting}：{spec['hold']}。autopilot 不替你答")
             continue
-        if waiting and action == "run" and not spec.get("preapproved") \
-                and autopilot_covers(factory, ap, number, labels):
-            # 規格關卡由 autopilot 預先核准。之後規格站三道一路寫完（fac-spec 6）。
-            print(f"#{number:<5} {label:22} autopilot 預先核准 {waiting} 與後面的每一道")
-            if autopilot_preapprove(factory, ap, number):
+        if waiting and action == "run" and not spec.get("preapproved") and rule["gates"][waiting] == "auto":
+            # 這一道由派工替廠主核准。後面每一道也都是自動的，就預先核准，規格站一路寫完（fac-spec 6）；
+            # 後面還有要停的，只核准這一道。
+            rest = SPEC_STAGES[SPEC_STAGES.index(waiting):]
+            every = all(rule["gates"][s] == "auto" for s in rest)
+            print(f"#{number:<5} {label:22} 派工替廠主核准 {waiting}{'與後面的每一道' if every else ''}")
+            if autopilot_preapprove(factory, rule["ap"], number, "all" if every else waiting):
                 spec = spec_for(factory, number)
                 waiting = spec_waiting(spec) if spec else None
         if waiting:
             print(f"#{number:<5} {label:22} 不派工。待核准 {waiting}")
+            continue
+        if label in REVIEW_LABELS and gates_for(factory, conf, ap, number, labels)["gates"]["review"] == "stop" \
+                and not review_passed(factory, outcomes, number, labels):
+            print(f"#{number:<5} {label:22} 不派工。待核准：看風險說明。看過了貼 {reviewed_label(factory)}")
+            if action == "run":
+                with WRITE_LOCK:
+                    hold_review(factory, outcomes, number, label)
             continue
         kids = ""
         if spec and spec.get("phase") == "implementing":
@@ -2405,7 +2663,9 @@ def one_round(factory: Path, conf, action, jobs, state, outcomes, worker, ap=Non
                 pr = write_rework(factory, tree, number)
                 if pr:
                     rework = (pr, remote_head(factory, number))
-                write_autopilot_note(tree, ap if autopilot_covers(factory, ap, number, labels) else None)
+                rule = gates_for(factory, conf, ap, number, labels)
+                # 廠主把技術設計交出去了，規格跟 code 對不上時才照建議做（fac-implement 3.1.3）。
+                write_autopilot_note(tree, rule["ap"] if rule["gates"]["design"] == "auto" else None)
                 write_block_note(tree, block)
         elif skill in VERIFY_TREE:
             tree = make_verify_tree(factory, conf, number)
@@ -2415,11 +2675,18 @@ def one_round(factory: Path, conf, action, jobs, state, outcomes, worker, ap=Non
             cwd = tree
         if (outcomes.get(key) or {}).get("result") == "stopped":
             write_answers(factory, cwd, number)
+        if reviewed_label(factory) in labels:
+            # 看過的是這一輪的風險說明。用掉就撕，下一輪要重看。撕不掉也沒關係，工人結束時會再撕一次。
+            if label in REVIEW_LABELS:
+                with WRITE_LOCK:
+                    outcomes.setdefault(REVIEW_HOLD_KEY, {}).setdefault(key, {})["passed"] = remote_head(factory, number)
+                    save_json(factory, OUTCOME_FILE, outcomes)
+            edit_labels(factory, number, remove=[reviewed_label(factory)])
         # 起工人之前先記，不是之後。起到一半掛掉也不會被派第二次 ——
         # 開 PR、貼評論、部署都有副作用。見 docs/factory.md 5.5.4。
         state[key] = sig
         save_state(factory, state)
-        job = (number, skill, sig, argv, cwd, tree, rework)
+        job = (number, skill, sig, argv, cwd, tree, rework, labels)
         # 撞到用量上限的話，主迴圈不再叫這裡，上面的冷卻檢查也擋得住下一次 run。
         future = pool.submit(finish, factory, conf, state, outcomes, job, f"#{number} │ ")
         running[future] = job

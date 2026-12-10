@@ -76,6 +76,8 @@ specs/<feature>/
 "preapproved": { "quote": "<廠主確認的原話>", "source": "<在哪裡說的>", "at": "<時間>" }
 ```
 
+關卡設定是自動的話由派工寫，依據是設定不是原話：`"preapproved": { "setting": "<設定在哪>", "at": "<時間>" }`。見 `docs/factory.md` 5.5.7。
+
 有它，規格站寫完一道就連 `approved` 一起推，三道一路寫完。沒有它，規格站照舊一道寫完就停。`preapproved` 規格站寫不了也刪不了，撤回由廠主刪掉它。
 
 ---
