@@ -86,6 +86,11 @@ REWORK_FILE = ".factory/tmp/rework.md"
 # autopilot 對這一筆生效時，派工在實作站的 worktree 放這個檔案（腳手架 #167）。
 # 有它，實作站遇到規格跟 code 對不上、而它有建議的選項，就照建議做、事後寫明，不停下來。
 AUTOPILOT_FILE = ".factory/tmp/autopilot.md"
+# 規格拆出的一塊：派工寫明它要勾的是哪一份 tasks.md 的第幾塊（腳手架 #173）。
+# skill 只說「在 tasks.md 勾掉」，工作對象本身也是一份 tasks.md 時，實作站勾了對象那份，自己那份整份漏勾。
+BLOCK_FILE = ".factory/tmp/block.md"
+# 子任務的標題，規格站照 fac-spec 6 開：「<feature> 第 K 塊：…」。
+BLOCK_TITLE_RE = re.compile(r"^([A-Za-z0-9][A-Za-z0-9._-]*) 第 (\d+) 塊")
 # 這兩種留言之後的，就是廠主這一輪要修的。fac-review 第 5 節與 fac-verify 第 7 節的開頭。
 REWORK_MARKERS = ("## 風險說明 —", "## 證據 —")
 
@@ -771,6 +776,73 @@ def write_rework(factory: Path, tree: Path, number: int):
     return pr["number"]
 
 
+def block_of(factory: Path, number: int):
+    """這筆任務是哪一份規格的第幾塊。回 (feature, K)，不是規格拆出的一塊回 None（腳手架 #173）。"""
+    done = subprocess.run(["gh", "issue", "view", str(number), "--json", "title,parent",
+                           "--jq", "[.title, (.parent.number // \"\")] | @tsv"],
+                          cwd=factory, capture_output=True, text=True)
+    if done.returncode != 0:
+        return None
+    title, _, parent = done.stdout.rstrip("\n").partition("\t")
+    m = BLOCK_TITLE_RE.match(title)
+    if not m or not parent:
+        return None
+    return m.group(1), int(m.group(2))
+
+
+def unticked(text: str, k: int):
+    """tasks.md 裡第 k 塊還沒勾的那幾行：K. 本身與 K.1、K.2…。驗證站證據那幾行沒有核取方塊，不算。"""
+    pat = re.compile(rf"^- \[ \] {k}(\.\d+)*\.?\s")
+    return [l for l in text.splitlines() if pat.match(l)]
+
+
+def write_block_note(tree: Path, block):
+    """規格拆出的一塊就放 BLOCK_FILE，不是就拿掉 —— worktree 會留到下一輪。"""
+    path = tree / BLOCK_FILE
+    if block is None:
+        path.unlink(missing_ok=True)
+        return
+    feature, k = block
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        f"# 這一筆是 `specs/{feature}/tasks.md` 的第 {k} 塊\n\n"
+        "派工寫的（腳手架 #173）。\n\n"
+        f"做完勾的是 **`specs/{feature}/tasks.md`** 裡 `{k}.` 開頭的那幾條：子項目 `{k}.1`、`{k}.2`…，"
+        f"都勾完再勾父項目 `{k}.`。\n\n"
+        "這一塊的工作對象如果也是一份規格（例如改另一份 `tasks.md`），那一份的勾選不是你的進度，不要拿它代替。\n\n"
+        f"autopilot 合併之前會看 PR 的 head 上這幾條勾了沒有。沒勾就退回給你。\n", encoding="utf-8")
+    print(f"       第 {k} 塊，寫了 {BLOCK_FILE}")
+
+
+def autopilot_unticked(factory: Path, outcomes, held, number: int, d):
+    """規格拆出的一塊，PR 的 head 上自己那一塊沒勾完：退回實作站（腳手架 #173）。回 None 表示沒事。
+
+    不擋的話規格站收尾時停在 fac-needs-decision，掛 blocked-by 的下游全部跟著等，而那時已經合併了，
+    它不讀 PR，判斷不了做完了沒。合併之前擋最便宜。計數跟衝突、CI 紅共用。"""
+    block = block_of(factory, number)
+    if block is None:
+        return None
+    feature, k = block
+    head = d.get("headRefOid") or ""
+    git(["fetch", "-q", "origin", f"task/{number}"], factory, check=False)
+    text = git(["show", f"{head}:specs/{feature}/tasks.md"], factory, check=False)
+    if text.returncode != 0:
+        return None
+    left = unticked(text.stdout, k)
+    if not left:
+        return None
+    reason = f"specs/{feature}/tasks.md 第 {k} 塊還有 {len(left)} 條沒勾"
+    if head and reworked_on(held, number) == head:
+        return "stop", f"{reason}。對 {head[:7]} 退回過一次了，還是不行"
+    listed = "\n".join(f"- `{l.strip()[:120]}`" for l in left[:10])
+    body = (f"## autopilot 退回實作：`specs/{feature}/tasks.md` 第 {k} 塊沒勾\n\n"
+            f"PR #{d['number']} 的 head `{head[:7]}` 上，這一筆自己那一塊還有這幾條沒勾：\n\n{listed}\n\n"
+            "合併之後規格站收尾會停在這裡，下游的子任務跟著等（腳手架 #173）。\n\n"
+            f"實作站：做完了就在同一個 PR 分支上勾 `specs/{feature}/tasks.md` 的這幾條，推上去，換回 `fac-in-pr`。"
+            "沒做完就做完。**範圍只有這幾條。** 工作對象如果是別的規格，那一份的勾選不算。\n")
+    return send_to_implement(factory, outcomes, held, number, head, reason, body)
+
+
 def write_autopilot_note(tree: Path, ap):
     """autopilot 對這一筆生效就放 AUTOPILOT_FILE，不生效就拿掉 —— worktree 會留到下一輪（腳手架 #167）。"""
     path = tree / AUTOPILOT_FILE
@@ -1423,6 +1495,7 @@ def autopilot_merge(factory: Path, ap, number: int, outcomes=None):
     base 開了 merge queue 就不自己跟上，送進隊列，由隊列一次排好幾筆（腳手架 #157）。
     跟兄弟塊衝突也不是。派工退回實作站，見 autopilot_conflict（腳手架 #130）。
     CI 紅也不是。派工退回實作站，見 autopilot_ci_red（腳手架 #166）。
+    規格拆出的一塊沒勾自己那一塊也不是。派工退回實作站，見 autopilot_unticked（腳手架 #173）。
     隊列裡的 CI 被取消也不是。派工自己重排，見 queue_kick（腳手架 #168）。"""
     outcomes = outcomes if outcomes is not None else {}
     held = outcomes.setdefault(AUTOPILOT_KEY, {})
@@ -1458,6 +1531,9 @@ def autopilot_merge(factory: Path, ap, number: int, outcomes=None):
         return autopilot_conflict(factory, outcomes, held, number, d)
     if d.get("mergeable") != "MERGEABLE":
         return "wait", "GitHub 還在算能不能合併"
+    ticked = autopilot_unticked(factory, outcomes, held, number, d)
+    if ticked:
+        return ticked
     bodies = [c.get("body") or "" for c in d.get("comments") or []]
     risk = next((b for b in reversed(bodies) if b.startswith(RISK_HEAD)), "")
     evidence = next((b for b in reversed(bodies) if b.startswith(EVIDENCE_HEAD)), "")
@@ -2141,6 +2217,7 @@ def one_round(factory: Path, conf, action, jobs, state, outcomes, worker, ap=Non
                 if pr:
                     rework = (pr, remote_head(factory, number))
                 write_autopilot_note(tree, ap if autopilot_covers(factory, ap, number, labels) else None)
+                write_block_note(tree, block_of(factory, number))
         elif skill in VERIFY_TREE:
             tree = make_verify_tree(factory, conf, number)
             if tree is None:
