@@ -77,6 +77,9 @@ NEEDS_WORKTREE = {"fac-implement"}
 # 退回的一輪：派工把廠主的留言抄進 worktree 的這個檔案（腳手架 #100）。
 # 寫在 skill 裡叫工人自己讀兩邊的留言，工人照樣只讀一邊。
 REWORK_FILE = ".factory/tmp/rework.md"
+# autopilot 對這一筆生效時，派工在實作站的 worktree 放這個檔案（腳手架 #167）。
+# 有它，實作站遇到規格跟 code 對不上、而它有建議的選項，就照建議做、事後寫明，不停下來。
+AUTOPILOT_FILE = ".factory/tmp/autopilot.md"
 # 這兩種留言之後的，就是廠主這一輪要修的。fac-review 第 5 節與 fac-verify 第 7 節的開頭。
 REWORK_MARKERS = ("## 風險說明 —", "## 證據 —")
 
@@ -140,6 +143,16 @@ QUADRANT_RE = re.compile(r"落在哪一格：\s*(好撤銷|難撤銷)\s*[×xX]\s
 RISK_HEAD = "## 風險說明 —"
 EVIDENCE_HEAD = "## 證據 —"
 CI_OK = {"SUCCESS", "NEUTRAL", "SKIPPED"}
+# CI 紅成這幾種才是 code 的問題，退回實作站（腳手架 #166）。被取消、要人按的照舊停。
+CI_RED = {"FAILURE", "TIMED_OUT", "STARTUP_FAILURE"}
+# 退回時抄進任務的失敗行數上限。整份 log 抄進去，實作站讀不完，任務也看不下去。
+CI_LOG_LINES = 30
+# merge queue 裡的 CI 被取消、PR 被踢出來，autopilot 對同一個 head 最多自己重排幾次（腳手架 #168）。
+# 取消多半是規格站或監控站直接推了預設分支，不是 code 的問題，所以不算退回。上限擋繞圈。
+REQUEUE_MAX = 3
+RUN_URL_RE = re.compile(r"/actions/runs/(\d+)")
+LOG_TIME_RE = re.compile(r"^\d{4}-\d\d-\d\dT[\d:.]+Z ?|\x1b\[[0-9;]*m")
+ERROR_LINE_RE = re.compile(r"error|fail|✗|×|expected|assert", re.I)
 # head 落後 base 時 autopilot 自己 update-branch（腳手架 #125）。一次只更新一筆：
 # 一起更新的話，合併第一筆之後其他的又落後，CI 白跑。另一筆卡住超過這麼久就不等它。
 UPDATING_KEY = "_updating"
@@ -730,6 +743,22 @@ def write_rework(factory: Path, tree: Path, number: int):
     return pr["number"]
 
 
+def write_autopilot_note(tree: Path, ap):
+    """autopilot 對這一筆生效就放 AUTOPILOT_FILE，不生效就拿掉 —— worktree 會留到下一輪（腳手架 #167）。"""
+    path = tree / AUTOPILOT_FILE
+    if ap is None:
+        path.unlink(missing_ok=True)
+        return
+    quote, source = autopilot_source(ap)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        "# autopilot 對這一筆生效\n\n"
+        "派工寫的。規格三道是預先核准的，廠主沒有逐道看過。"
+        "規格跟 code 對不上、而你有一個建議的選項時，照 fac-implement 3.1.3 做，不停下來。\n\n"
+        f"廠主原話：{quote}\n\n出處：{source}\n", encoding="utf-8")
+    print(f"       autopilot 生效，寫了 {AUTOPILOT_FILE}")
+
+
 def send_back(factory: Path, number: int, pr: int, head: str):
     """實作站沒有新 commit 就換回 fac-in-pr：派工把任務送到待決定（腳手架 #100）。
 
@@ -1024,35 +1053,17 @@ def conflict_files(factory: Path, base: str, number: int):
     return list(dict.fromkeys(l for l in done.stdout.splitlines()[1:] if l.strip()))
 
 
-def autopilot_conflict(factory: Path, outcomes, held, number: int, d):
-    """PR 跟 base 衝突。規格拆出的兄弟塊，派工自己走回頭的箭頭（腳手架 #130）。回 (結果, 理由)：reworked 或 stop。
-
-    同一個功能的幾塊並行做、碰同一批檔案，先合併一塊，後面的幾乎一定衝突。
-    解衝突是實作站的事，不是要廠主判斷的事。所以派工在任務上寫明哪幾個檔案衝突、換回 fac-ready，
-    下一輪實作站在同一個 PR 上解，審查與驗證照常對新的 head 重跑。關卡不少一個。
-
-    不是兄弟塊的照樣停：衝突的對象不是同一個功能，兩邊誰該讓是廠主的事。
-    同一個 head 退回過一次還衝突，也停 —— 實作站沒解掉，再退回只是繞圈。"""
-    head = d.get("headRefOid") or ""
-    pr = str(d["number"])
-    base = d.get("baseRefName") or ""
-    files = conflict_files(factory, base, number)
-    reason = "PR 有衝突" + (f"：{'、'.join(files[:4])}" + ("……" if len(files) > 4 else "") if files else "")
-    parent = parent_of(factory, number)
-    if not parent:
-        return "stop", f"{reason}。它不是規格拆出的子任務，autopilot 不退回"
+def reworked_on(held, number: int):
+    """這一筆上一次被 autopilot 退回實作時的 head。衝突與 CI 紅共用（腳手架 #166）。"""
     mine = held.get(str(number)) or {}
-    if head and mine.get("conflict") == head:
-        return "stop", f"{reason}。對 {head[:7]} 退回過一次了，還是衝突"
-    listed = "\n".join(f"- `{f}`" for f in files[:20]) if files else \
-        f"- 派工算不出來。自己把 `{base}` 合進來看"
-    body = (f"## autopilot 退回實作：PR #{pr} 跟 `{base}` 衝突\n\n"
-            f"這一筆是母任務 #{parent} 拆出的一塊。並行的幾塊碰同一批檔案時，先合併的會讓後面的衝突。"
-            "autopilot 開著，所以派工自己走回頭的箭頭，不停下來等廠主（腳手架 #130）。\n\n"
-            f"衝突的檔案：\n\n{listed}\n\n"
-            f"實作站：在同一個 PR 分支上把 `{base}` 合進來，解掉衝突，推上去，換回 `fac-in-pr`。"
-            f"**範圍只有解衝突**：讓這一塊在新的 `{base}` 上照原本的樣子動，同時不弄壞先合併的那一塊。不加別的。\n\n"
-            f"審查站與驗證站會對新的 head 重跑。autopilot 等新的風險說明與證據才合併。\n")
+    return mine.get("reworked") or mine.get("conflict") or ""
+
+
+def send_to_implement(factory: Path, outcomes, held, number: int, head: str, reason: str, body: str):
+    """autopilot 走回頭的箭頭：留言寫明為什麼、換回 fac-ready。回 (結果, 理由)。
+
+    留言開頭是「## autopilot 退回實作」，不是「派工：」—— write_rework 只略過後者，
+    所以下一輪它會進 rework.md，就是實作站這一輪的範圍。"""
     tmp = factory / ".factory" / "tmp"
     tmp.mkdir(parents=True, exist_ok=True)
     path = tmp / f"autopilot-{number}.md"
@@ -1064,11 +1075,88 @@ def autopilot_conflict(factory: Path, outcomes, held, number: int, d):
     subprocess.run(["gh", "issue", "comment", str(number), "--body-file", str(path)],
                    cwd=factory, capture_output=True, text=True)
     held.setdefault(str(number), {}).update(
-        {"conflict": head, "reason": None, "at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")})
+        {"reworked": head, "reason": None, "at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")})
     if (held.get(UPDATING_KEY) or {}).get("number") == number:
         held.pop(UPDATING_KEY)
     save_json(factory, OUTCOME_FILE, outcomes)
     return "reworked", reason
+
+
+def autopilot_conflict(factory: Path, outcomes, held, number: int, d):
+    """PR 跟 base 衝突。規格拆出的兄弟塊，派工自己走回頭的箭頭（腳手架 #130）。回 (結果, 理由)：reworked 或 stop。
+
+    同一個功能的幾塊並行做、碰同一批檔案，先合併一塊，後面的幾乎一定衝突。
+    解衝突是實作站的事，不是要廠主判斷的事。所以派工在任務上寫明哪幾個檔案衝突、換回 fac-ready，
+    下一輪實作站在同一個 PR 上解，審查與驗證照常對新的 head 重跑。關卡不少一個。
+
+    不是兄弟塊的照樣停：衝突的對象不是同一個功能，兩邊誰該讓是廠主的事。
+    同一個 head 退回過一次還衝突，也停 —— 實作站沒解掉，再退回只是繞圈。計數跟 CI 紅共用。"""
+    head = d.get("headRefOid") or ""
+    pr = str(d["number"])
+    base = d.get("baseRefName") or ""
+    files = conflict_files(factory, base, number)
+    reason = "PR 有衝突" + (f"：{'、'.join(files[:4])}" + ("……" if len(files) > 4 else "") if files else "")
+    parent = parent_of(factory, number)
+    if not parent:
+        return "stop", f"{reason}。它不是規格拆出的子任務，autopilot 不退回"
+    if head and reworked_on(held, number) == head:
+        return "stop", f"{reason}。對 {head[:7]} 退回過一次了，還是不行"
+    listed = "\n".join(f"- `{f}`" for f in files[:20]) if files else \
+        f"- 派工算不出來。自己把 `{base}` 合進來看"
+    body = (f"## autopilot 退回實作：PR #{pr} 跟 `{base}` 衝突\n\n"
+            f"這一筆是母任務 #{parent} 拆出的一塊。並行的幾塊碰同一批檔案時，先合併的會讓後面的衝突。"
+            "autopilot 開著，所以派工自己走回頭的箭頭，不停下來等廠主（腳手架 #130）。\n\n"
+            f"衝突的檔案：\n\n{listed}\n\n"
+            f"實作站：在同一個 PR 分支上把 `{base}` 合進來，解掉衝突，推上去，換回 `fac-in-pr`。"
+            f"**範圍只有解衝突**：讓這一塊在新的 `{base}` 上照原本的樣子動，同時不弄壞先合併的那一塊。不加別的。\n\n"
+            f"審查站與驗證站會對新的 head 重跑。autopilot 等新的風險說明與證據才合併。\n")
+    return send_to_implement(factory, outcomes, held, number, head, reason, body)
+
+
+def failed_lines(factory: Path, checks):
+    """紅掉的 CI 印了什麼。從 detailsUrl 認出 run，讀 --log-failed，挑 error 那幾行。讀不到回空清單。"""
+    runs = []
+    for c in checks:
+        m = RUN_URL_RE.search(c.get("detailsUrl") or "")
+        if m and (c.get("conclusion") or "").upper() in CI_RED and m.group(1) not in runs:
+            runs.append(m.group(1))
+    lines = []
+    for run in runs[:2]:
+        done = subprocess.run(["gh", "run", "view", run, "--log-failed"],
+                              cwd=factory, capture_output=True, text=True)
+        if done.returncode != 0:
+            continue
+        # 每一行是「job<TAB>step<TAB>時間 內容」。只留內容。
+        got = [LOG_TIME_RE.sub("", l.split("\t")[-1]).rstrip() for l in done.stdout.splitlines()]
+        got = [l for l in got if l.strip()]
+        # 同一個錯誤常印好幾次（重試、多個 step）。一樣的只留一行。
+        hit = list(dict.fromkeys(l for l in got if ERROR_LINE_RE.search(l)))
+        lines += (hit or got)[-CI_LOG_LINES:]
+    return [l[:300] for l in lines[-CI_LOG_LINES:]]
+
+
+def autopilot_ci_red(factory: Path, outcomes, held, number: int, d, bad):
+    """PR 的 CI 紅了。那是實作站的事，不是要廠主判斷的事：比照衝突退回（腳手架 #166）。
+
+    跟衝突不同，不限規格拆出的子任務 —— CI 紅沒有「兩邊誰該讓」的問題。
+    同一個 head 退回過一次還紅就停，計數跟衝突共用。flaky 不另外分辨：紅兩次就停，已經擋住重跑。"""
+    head = d.get("headRefOid") or ""
+    pr = str(d["number"])
+    reason = f"CI 沒有全綠：{'、'.join(bad[:4])}"
+    if head and reworked_on(held, number) == head:
+        return "stop", f"{reason}。對 {head[:7]} 退回過一次了，還是不行"
+    lines = failed_lines(factory, d.get("statusCheckRollup") or [])
+    log = ("```\n" + "\n".join(lines) + "\n```") if lines else \
+        f"派工讀不到失敗的那幾行。自己跑 `gh pr checks {pr}`，找紅的那一個看 log。"
+    body = (f"## autopilot 退回實作：PR #{pr} 的 CI 紅了\n\n"
+            f"紅的：{'、'.join(bad)}。head 是 `{head[:7]}`。"
+            "autopilot 開著，所以派工自己走回頭的箭頭，不停下來等廠主（腳手架 #166）。\n\n"
+            f"失敗的那幾行：\n\n{log}\n\n"
+            "實作站：在同一個 PR 分支上修到 CI 綠，推上去，換回 `fac-in-pr`。"
+            "**範圍只有讓 CI 綠**：多半是 base 上別的改動讓這一塊的型別或測試資料過時。不加別的。"
+            "**不要刪測試或放寬檢查讓它綠** —— 審查站會列出來，autopilot 也就不會替你合併。\n\n"
+            "審查站與驗證站會對新的 head 重跑。同一個 head 再紅一次，autopilot 就停下來等廠主。\n")
+    return send_to_implement(factory, outcomes, held, number, head, reason, body)
 
 
 def autopilot_source(ap):
@@ -1168,6 +1256,55 @@ def enqueue(factory: Path, pr: str):
     return None
 
 
+def merge_group_runs(factory: Path, pr: str, since: str):
+    """這個 PR 在 merge queue 裡跑過的 CI，since 之後的。merge group 的分支名是 gh-readonly-queue/<base>/pr-<N>-<sha>。
+    讀不到回 None。"""
+    done = subprocess.run(
+        ["gh", "run", "list", "--event", "merge_group", "--limit", "100",
+         "--json", "databaseId,status,conclusion,headBranch,createdAt"],
+        cwd=factory, capture_output=True, text=True,
+    )
+    if done.returncode != 0:
+        return None
+    mark = f"/pr-{pr}-"
+    return [r for r in json.loads(done.stdout or "[]")
+            if mark in (r.get("headBranch") or "") and (r.get("createdAt") or "") >= since]
+
+
+def queue_kick(factory: Path, outcomes, held, number: int, pr: str, head: str):
+    """排進去的 head 不在隊列裡、也沒合併：被踢出來了。回 (結果, 理由)。
+
+    merge group 上的 CI 是被取消的，不是紅的，就自己再排一次（腳手架 #168）。
+    取消多半是有人直接推了預設分支：規格站的 push-spec.sh、監控站的 push-log.sh、控制台的核准。
+    base 一變，隊列裡的 merge group 全部重建，跑到一半的 CI 被取消，GitHub 當成 failed_checks 踢人。
+    那不是 code 的問題，也不是要廠主判斷的事。同一個 head 重排 REQUEUE_MAX 次還被踢才停。
+    merge group 上真的紅了照樣停：PR 自己綠、跟 base 合起來紅，是兩邊誰該讓的事。"""
+    mine = held.setdefault(str(number), {})
+    runs = merge_group_runs(factory, pr, mine.get("queued_at", ""))
+    if runs is None:
+        return "stop", f"merge queue 把 {head} 退回來了，讀不到 merge group 上的 CI。推新的 commit，或自己再排一次"
+    if any((r.get("status") or "").lower() != "completed" for r in runs):
+        return "wait", f"{head} 被移出 merge queue，merge group 上的 CI 還沒停"
+    ends = {(r.get("conclusion") or "").lower() for r in runs}
+    if not runs or ends - {"cancelled", "skipped", "success"}:
+        why = "merge group 上的 CI 紅了" if runs else "找不到 merge group 上的 CI，可能是有人把它移出隊列"
+        return "stop", f"merge queue 把 {head} 退回來了：{why}。推新的 commit，或自己再排一次"
+    again = mine.get("requeued") or {}
+    times = again.get("n", 0) if again.get("head") == head else 0
+    if times >= REQUEUE_MAX:
+        return "stop", (f"merge queue 把 {head} 退回來了，merge group 上的 CI 被取消。"
+                        f"自己重排了 {times} 次還是被踢，停下來")
+    asked = datetime.now(timezone.utc)
+    err = enqueue(factory, pr)
+    if err:
+        return "stop", f"merge group 上的 CI 被取消，要重排，但送不進 merge queue：{err}"
+    mine.update({"requeued": {"head": head, "n": times + 1},
+                 "queued_at": asked.strftime("%Y-%m-%dT%H:%M:%SZ")})
+    save_json(factory, OUTCOME_FILE, outcomes)
+    print(f"       #{number} merge group 上的 CI 被取消、被踢出隊列。重排 {head}（第 {times + 1} 次）")
+    return "wait", f"merge group 上的 CI 被取消，重排了 {head}（第 {times + 1} 次）"
+
+
 def autopilot_update_branch(factory: Path, outcomes, held, number: int, pr: str, head: str):
     """head 落後 base：跟上它，下一輪等 CI 對新的 head 跑完再合併。回 (結果, 理由)。
 
@@ -1200,7 +1337,9 @@ def autopilot_merge(factory: Path, ap, number: int, outcomes=None):
 
     head 落後 base 不是要廠主判斷的事。autopilot 自己 update-branch，一次一筆（腳手架 #125）。
     base 開了 merge queue 就不自己跟上，送進隊列，由隊列一次排好幾筆（腳手架 #157）。
-    跟兄弟塊衝突也不是。派工退回實作站，見 autopilot_conflict（腳手架 #130）。"""
+    跟兄弟塊衝突也不是。派工退回實作站，見 autopilot_conflict（腳手架 #130）。
+    CI 紅也不是。派工退回實作站，見 autopilot_ci_red（腳手架 #166）。
+    隊列裡的 CI 被取消也不是。派工自己重排，見 queue_kick（腳手架 #168）。"""
     outcomes = outcomes if outcomes is not None else {}
     held = outcomes.setdefault(AUTOPILOT_KEY, {})
     done = subprocess.run(
@@ -1227,6 +1366,9 @@ def autopilot_merge(factory: Path, ap, number: int, outcomes=None):
     bad = [c.get("name") or c.get("context") or "?" for c in checks
            if (c.get("conclusion") or c.get("state") or "").upper() not in CI_OK]
     if bad:
+        red = [c for c in checks if (c.get("conclusion") or "").upper() in CI_RED]
+        if red:
+            return autopilot_ci_red(factory, outcomes, held, number, d, bad)
         return "stop", f"CI 沒有全綠：{'、'.join(bad[:4])}"
     if d.get("mergeable") == "CONFLICTING":
         return autopilot_conflict(factory, outcomes, held, number, d)
@@ -1261,14 +1403,16 @@ def autopilot_merge(factory: Path, ap, number: int, outcomes=None):
                 return "wait", f"{head} 排進過 merge queue，讀不到它還在不在"
             if pr_state(factory, number) == "MERGED":
                 return "merged", f"{m.group(1)} × {m.group(2)}"
-            return "stop", (f"merge queue 把 {head} 退回來了：merge group 上的 CI 沒過，或有人把它移出隊列。"
-                            "推新的 commit，或自己再排一次")
+            return queue_kick(factory, outcomes, held, number, pr, head)
+        # 時間在送之前記：merge group 的 CI 可能比這裡的下一行先建出來。queue_kick 只看這之後的。
+        asked = datetime.now(timezone.utc)
         err = enqueue(factory, pr)
         if err:
             return "stop", f"送不進 merge queue：{err}"
     else:
         if (held.get(str(number)) or {}).get("queued") == head:
             return "wait", f"{head} 已經排進 merge queue"
+        asked = datetime.now(timezone.utc)
         if d.get("mergeStateStatus") == "BEHIND":
             return autopilot_update_branch(factory, outcomes, held, number, pr, head_full)
         done = subprocess.run(["gh", "pr", "merge", pr, f"--{method}"],
@@ -1284,7 +1428,7 @@ def autopilot_merge(factory: Path, ap, number: int, outcomes=None):
         # 開了 merge queue 的話，gh pr merge 是排進隊列，還沒合併（腳手架 #118）。
         # 記下來，下一輪不再排一次；合併了 pr_state 會是 MERGED，照常派上線站。
         held.setdefault(str(number), {}).update(
-            {"queued": head, "at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")})
+            {"queued": head, "queued_at": asked.strftime("%Y-%m-%dT%H:%M:%SZ")})
     save_json(factory, OUTCOME_FILE, outcomes)
     quote, source = autopilot_source(ap)
     cell = f"{m.group(1)} × {m.group(2)}"
@@ -1800,6 +1944,8 @@ def one_round(factory: Path, conf, action, jobs, state, outcomes, worker, ap=Non
             pr = write_rework(factory, tree, number)
             if pr:
                 rework = (pr, remote_head(factory, number))
+            if skill == "fac-implement":
+                write_autopilot_note(tree, ap if autopilot_covers(factory, ap, number, labels) else None)
         elif skill in VERIFY_TREE:
             tree = make_verify_tree(factory, conf, number)
             if tree is None:

@@ -1061,6 +1061,8 @@ GitHub 的 merge queue 解這件事，但兩個前提：
 
 舊式保護的其他設定留著。ruleset 與舊式保護同時生效，兩邊取嚴的。
 
+**直接推預設分支會打斷隊列。** base 一變，隊列重建每一個 merge group，跑到一半的 CI 被取消。派工看到是取消就自己重排（5.5.6）。另外 `factory-checks.yml` 的 `push` 排除 `gh-readonly-queue/**`，concurrency 的 group 帶事件名：merge group 也是一個分支，推上去觸發 `push`，那一份 job 被跳過，卻在同一個 group 裡把 `merge_group` 那一份取消掉（factory-console #537，腳手架 #168）。
+
 **加了規則，回頭對一次誰直接推預設分支。** `push-spec.sh`、`approve-spec.sh`、`push-log.sh` 繞過的規則不在 `spec-git.sh` 的清單裡就 exit 1。開 queue 多了「要走 merge queue」，清單沒跟上，factory-console 一晚停了 5 筆規格（腳手架 #165）。清單現在是三條：要走 PR、要過 `factory-checks`、要走 merge queue。
 
 repo 搬過家的話，`gh api` 的 `{owner}/{repo}` 會解成舊的路徑。`GET` 跟得過去，`PUT` 與 `PATCH` 只拿到 307。改設定時寫新的路徑。
@@ -1088,7 +1090,7 @@ repo 搬過家的話，`gh api` 的 `{owner}/{repo}` 會解成舊的路徑。`GE
 
 | 條件 | 為什麼 |
 |---|---|
-| CI 全綠。還在跑就等，沒跑就停 | 紅的不准上，沒跑的也一樣 |
+| CI 全綠。還在跑就等，沒跑就停 | 紅的不准上，沒跑的也一樣。紅了派工退回實作站，見下面 |
 | 沒有衝突、不是草稿 | 衝突的是規格拆出的一塊，派工退回實作站，見下面 |
 | 最新的風險說明與證據都是對 PR 的 head 寫的，或對 autopilot 跟上 base 之前的那個 head | 不然合併的是沒有人看過的 commit。「合併要晚於證據」這一條因此照樣成立 |
 | 風險說明讀得出落在哪一格 | 讀不出來當成右下角 |
@@ -1119,6 +1121,17 @@ repo 搬過家的話，`gh api` 的 `{owner}/{repo}` 會解成舊的路徑。`GE
 | 審查與驗證對新的 head 照常重跑 | 解衝突會改到 code。關卡不少一個 |
 | 同一個 head 退回過一次還衝突，就停 | 實作站沒解掉，再退回只是繞圈。記在 `dispatch-outcome.json` 的 `autopilot` |
 
+**PR 的 CI 紅了，派工也退回實作站**（腳手架 #166）。例如 base 上的型別多了一個必填欄位，分支的測試資料照舊寫。那是實作站的事。
+
+| 規則 | 為什麼 |
+|---|---|
+| 結論是 failure、timed_out、startup_failure 才退回。被取消、要人按的照樣停 | 前三種是 code 的問題。被取消不是 |
+| 不限規格拆出的子任務 | CI 紅沒有「兩邊誰該讓」的問題 |
+| 派工讀 `gh run view --log-failed`，挑 error 那幾行抄進任務留言，最多 30 行 | 實作站不用自己找 log。留言進 `rework.md`，範圍只有讓 CI 綠 |
+| 同一個 head 退回過一次還紅，就停。**跟衝突共用同一個計數** | 擋住繞圈。flaky 不另外分辨：紅兩次就停，已經擋住無限重跑 |
+
+**實作站遇到規格跟 code 對不上，照建議做、事後寫明**（腳手架 #167）。廠主 2026-12-10 確認的取捨：認帳從「事前選」變成「事後看」。派工在 autopilot 對那一筆生效時，在實作站的 worktree 放 `.factory/tmp/autopilot.md`；有它，實作站照 `fac-implement` 3.1.3 做，在 `tasks.md` 寫偏離、在 PR 內文列出選項，審查站從 diff 看到就列一點。新增按鈕或權限、碰到資料、難撤銷、沒有建議的選項、差在產品方向，照樣停。
+
 **開了 merge queue 的話，派工不自己跟上，把 PR 送進隊列**（腳手架 #157）。一筆一筆 update-branch 的話，N 筆就是 N 輪 CI，而且合併一筆其他的又落後。並行開得越多，證據產出得比合併快，隊列越排越長。
 
 | 規則 | 為什麼 |
@@ -1127,7 +1140,8 @@ repo 搬過家的話，`gh api` 的 `{owner}/{repo}` 會解成舊的路徑。`GE
 | 送進隊列之前五件照樣全查。風險說明與證據要對**送進去的那個 head** | 隊列在 merge group 上合出來的 commit 不是 PR 的 head，不拿它比。多出來的只有 base 上已經過了關卡的東西，而 merge group 上的 CI 照樣要綠 |
 | 用 GraphQL 的 `enqueuePullRequest` 送，不用 `gh pr merge` | 有 queue 的 repo `gh pr merge` 一律走 auto-merge，repo 沒開 auto-merge 就被拒。合併方式由隊列的設定決定，`merge_method` 只在沒開 queue 時用 |
 | PR 在隊列裡就等，不當成失敗或停下來 | 也不再排一次，不派上線站。隊列合併之後 PR 變成 `MERGED`，照常派 |
-| 排進去過、現在不在隊列裡、也沒合併，就停 | 隊列退回了：merge group 上的 CI 沒過，或有人移出隊列。照停下來的規則在任務上留言。推了新的 commit，head 不一樣，審查與驗證照常重跑之後再排 |
+| 排進去過、現在不在隊列裡、也沒合併：merge group 上的 CI **被取消**，自己重排。同一個 head 最多三次 | 取消多半是有人直接推了預設分支（規格站、監控站、控制台的核准），隊列重建 merge group，跑到一半的 CI 被取消，GitHub 當成 `failed_checks` 踢人。不是 code 的問題（腳手架 #168）。派工從 `gh run list --event merge_group` 認 `gh-readonly-queue/<base>/pr-<N>-` 的分支，只看送進去之後的 |
+| merge group 上的 CI **紅了**、找不到，或重排三次還被踢，就停 | 隊列真的退回了，或有人移出隊列。照停下來的規則在任務上留言。推了新的 commit，head 不一樣，審查與驗證照常重跑之後再排 |
 
 **範圍：** `when` 是 `"all"` 是整座工廠。`{"labels": [...]}` 是任務帶其中一個標籤，或它的父任務帶 —— 規格站拆出的子任務不帶廠主貼在原任務上的標籤。
 
