@@ -92,9 +92,10 @@
         "Bash(gh pr view:*)",
         "Bash(gh issue view:*)",
         "Bash(gh issue edit:*)",
-        "Bash(gh issue close:*)"
+        "Bash(gh issue close:*)",
+        "Bash(.factory/deploy-wait.py:*)"
       ],
-      "why": "**它不能讀密鑰。** 部署由平台觸發，而觸發的指令在 tech-spec.md 的「部署」那一節。.factory/tmp/ 只用來放要貼的評論內文。gh issue view 讀任務：派工給它的是任務編號，fac-evidence 與證據貼上的時間只在任務上，PR 不帶。少這一格就卡在第一步（腳手架 #78）。不給 gh issue comment：關任務時的說明用 gh issue close --comment。gh issue edit 只用來在關任務之前撕掉 fac-evidence（腳手架 #104）"
+      "why": "**它不能讀密鑰。** 部署由平台觸發，而觸發的指令在 tech-spec.md 的「部署」那一節。拉式部署只透過 .factory/deploy-wait.py：它寫觸發檔、讀生產那一邊寫的狀態檔。工人寫不到狀態檔，所以造不出「上去了」（腳手架 #177）。.factory/tmp/ 只用來放要貼的評論內文。gh issue view 讀任務：派工給它的是任務編號，fac-evidence 與證據貼上的時間只在任務上，PR 不帶。少這一格就卡在第一步（腳手架 #78）。不給 gh issue comment：關任務時的說明用 gh issue close --comment。gh issue edit 只用來在關任務之前撕掉 fac-evidence（腳手架 #104）"
     },
     "fac-monitor": {
       "allow": [
