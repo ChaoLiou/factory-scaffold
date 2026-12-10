@@ -726,7 +726,63 @@ def make_spec_worktree(factory: Path, base: Path, number: int):
     print(f"       規格分支 {branch}，從 {start} 開")
     WORKTREE_START[str(tree)] = start_point(factory, start)
     git(["worktree", "add", "-q", "-B", branch, str(tree), start], factory)
+    merged = catch_up(factory, tree, branch)
+    if merged is False:
+        # 規格分支只碰 specs/<feature>，跟預設分支衝突是怪事。用舊的 skill 跑比停下來糟：看不出來（腳手架 #192）。
+        print(f"       {branch} 合併預設分支衝突了。不用舊的 skill 跑，這一輪不派。要人看一眼")
+        git(["worktree", "remove", "--force", str(tree)], factory, check=False)
+        return None
+    if merged:
+        # 推上去，規格站的 push-spec.sh 才不會把這個合併當成「本機還沒推的 commit」擋下來。
+        done = git(["push", "-q", "origin", branch], tree, check=False)
+        if done.returncode != 0:
+            print(f"       推不上 {branch}：{done.stderr.strip()[-200:]}。這一輪不派")
+            git(["worktree", "remove", "--force", str(tree)], factory, check=False)
+            return None
     return tree
+
+
+# 合併預設分支時，衝突留在 worktree 裡給實作站解。派工在這個檔案寫明（腳手架 #192）。
+MERGING_FILE = ".factory/tmp/merging.md"
+
+
+def catch_up(factory: Path, tree: Path, branch: str, leave_conflict: bool = False):
+    """worktree 從還沒合併的分支開時，把 GitHub 上的預設分支合進來（腳手架 #192）。
+
+    分支是上一次開的時候切的，它的 .claude/skills/fac-* 與 .factory/ 是那時候的版本。
+    中間升級了腳手架的話，派工是新的、工人讀的 skill 是舊的 —— 跟 #176 同一類，兩邊混著跑，而且看不出來。
+    合進來，共用的檔案就是預設分支那一版。工人寫不了共用的檔案，所以那一部分不會衝突。
+
+    回 None：已經包含預設分支，沒動。True：合併了。False：衝突。
+    leave_conflict 是 True 的話衝突留著（實作站解），不然撤掉。"""
+    base = f"origin/{default_branch(factory)}"
+    if git(["rev-parse", "--verify", "--quiet", "MERGE_HEAD"], tree, check=False).returncode != 0:
+        (tree / MERGING_FILE).unlink(missing_ok=True)
+    if git(["merge-base", "--is-ancestor", base, "HEAD"], tree, check=False).returncode == 0:
+        return None
+    behind = git(["rev-list", "--count", f"HEAD..{base}"], tree, check=False).stdout.strip() or "?"
+    done = git(["merge", "--no-edit", "-q", "-m",
+                f"派工：合併 {base} 進 {branch}，共用的 skill 與 .factory/ 跟上（腳手架 #192）", base],
+               tree, check=False)
+    if done.returncode == 0:
+        print(f"       {branch} 落後 {base} {behind} 個 commit，合併進來了")
+        return True
+    if leave_conflict:
+        files = git(["diff", "--name-only", "--diff-filter=U"], tree, check=False).stdout.split()
+        note = tree / MERGING_FILE
+        note.parent.mkdir(parents=True, exist_ok=True)
+        note.write_text(
+            "# worktree 停在合併中途\n\n"
+            f"派工寫的。{branch} 落後 {base} {behind} 個 commit，派工把它合併進來，讓共用的 skill 與 .factory/ "
+            "是最新的一版（腳手架 #192）。這幾個檔案衝突了，沒有 commit：\n\n"
+            + "".join(f"- `{f}`\n" for f in files)
+            + "\n先解掉這幾個衝突，再 `git commit --no-edit` 完成合併，然後才做這一輪的事。"
+            "**不要 `git merge --abort`** —— 撤掉的話你讀的 skill 是舊版的。"
+            "解衝突時兩邊的意思都要留：預設分支上的是已經過了關卡的東西。\n", encoding="utf-8")
+        print(f"       {branch} 合併 {base} 衝突了（{len(files)} 個檔案）。留給實作站解，寫了 {MERGING_FILE}")
+        return False
+    git(["merge", "--abort"], tree, check=False)
+    return False
 
 
 # worktree 的起點，起工人時交給 run-worker.sh，trace.py 寫進動作紀錄（腳手架 #185）。
@@ -762,7 +818,11 @@ def make_worktree(factory: Path, conf, number: int, skill: str = "fac-implement"
         if head != branch:
             die(f"{tree} 已經在了，但不在 {branch} 上（在 {head or '不明'}）。"
                 "先看一眼再決定，不要蓋掉。")
-        print(f"       接著用上一輪留下的 worktree" + ("（有沒 commit 的改動）" if dirty(tree) else ""))
+        if dirty(tree):
+            print("       接著用上一輪留下的 worktree（有沒 commit 的改動）。沒合併預設分支，skill 可能是舊版的")
+        else:
+            print("       接著用上一輪留下的 worktree")
+            catch_up(factory, tree, branch, leave_conflict=True)
         return tree
 
     remote = git(["ls-remote", "--heads", "origin", branch], factory, check=False).stdout.strip()
@@ -790,6 +850,7 @@ def make_worktree(factory: Path, conf, number: int, skill: str = "fac-implement"
                 print(f"       本機的 {branch} 沒有自己的 commit，從 {base_ref} 重開")
             WORKTREE_START[str(tree)] = start_point(factory, base_ref)
             git(["worktree", "add", "-B", branch, str(tree), base_ref], factory)
+    catch_up(factory, tree, branch, leave_conflict=True)
     return tree
 
 
@@ -846,7 +907,42 @@ def make_verify_tree(factory: Path, conf, number: int):
     git(["worktree", "add", "--detach", str(tree), f"origin/{branch}"], factory)
     head = git(["rev-parse", "--short", "HEAD"], tree).stdout.strip()
     print(f"       停在 origin/{branch} 的 {head}")
+    overlay_shared(factory, tree)
     return tree
+
+
+def overlay_shared(factory: Path, tree: Path):
+    """驗證站的 worktree 停在 PR 的 head，不能合併預設分支 —— 證據要對那個 commit 錄。
+    所以只把整檔共用的檔案換成預設分支那一版，不 commit（腳手架 #192）。worktree 跑完整個丟掉。
+
+    PR 分支是升級前切的話，它的 skill 與 .factory/ 是舊的，驗證站照舊的做而看不出來。
+    換的只有 manifest 列為整檔共用的檔案：工人寫不了它們，產品的 code 一行都不動。"""
+    base = f"origin/{default_branch(factory)}"
+    if git(["merge-base", "--is-ancestor", base, "HEAD"], tree, check=False).returncode == 0:
+        return
+    shown = git(["show", f"{base}:.factory/manifest.json"], factory, check=False)
+    try:
+        shared = json.loads(shown.stdout).get("shared") or {} if shown.returncode == 0 else {}
+    except ValueError:
+        shared = {}
+    changed = []
+    for path, meta in shared.items():
+        if (meta or {}).get("mode") != "file":
+            continue
+        new = subprocess.run(["git", "show", f"{base}:{path}"], cwd=factory, capture_output=True)
+        if new.returncode != 0:
+            continue
+        dest = tree / path
+        if dest.is_file() and dest.read_bytes() == new.stdout:
+            continue
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(new.stdout)
+        mode = git(["ls-tree", base, "--", path], factory, check=False).stdout.split()
+        if mode and mode[0] == "100755":
+            dest.chmod(0o755)
+        changed.append(path)
+    if changed:
+        print(f"       PR 分支的共用檔案是舊版，換成 {base} 的 {len(changed)} 個（不 commit）")
 
 
 def drop_verify_tree(factory: Path, tree: Path):
@@ -2678,9 +2774,13 @@ def one_round(factory: Path, conf, action, jobs, state, outcomes, worker, ap=Non
                     mark_done(factory, key)
                     continue
                 if not install(factory, tree, conf, skill):
-                    drop_worktree(factory, tree)
-                    mark_done(factory, key)
-                    continue
+                    if (tree / MERGING_FILE).is_file():
+                        # 合併中途裝依賴失敗多半是依賴清單衝突了。丟掉重開只會再衝突一次，每一輪繞圈（腳手架 #192）。
+                        print(f"       worktree 停在合併中途，裝依賴失敗也照樣派。{MERGING_FILE} 寫了要先解衝突")
+                    else:
+                        drop_worktree(factory, tree)
+                        mark_done(factory, key)
+                        continue
                 pr = write_rework(factory, tree, number)
                 if pr:
                     rework = (pr, remote_head(factory, number))
