@@ -1117,10 +1117,10 @@ PR 找不到，或關了沒合併，照舊不派，並印出原因。
 | 監控與外迴圈等產品產線的工人都結束才排 | 監控站也跑在主 checkout |
 | `plan` 只看一次；`--only` 起那一個工人、等它結束，不重排 | `plan` 不派工。`--only` 是廠主點名一站 |
 
-**每一次重排記一行到 `.factory/dispatch-rounds.jsonl`**（腳手架 #199）。控制台畫時間軸用：額度怎麼變、什麼時候停派、為什麼。不進版本控制。
+**每一次重排記一行到 `.factory/dispatch-rounds.jsonl`**（腳手架 #199）。控制台畫時間軸用：額度怎麼變、什麼時候停派、為什麼，還有這台機器多擠（腳手架 #207）。不進版本控制。
 
 ```json
-{"at": "2026-12-11T03:00:00Z", "github": {"rest": {"remaining": 4210, "limit": 5000, "reset": 1796961600}, "graphql": {...}}, "running": 2, "started": 1, "halt": null}
+{"at": "2026-12-11T03:00:00Z", "github": {"rest": {"remaining": 4210, "limit": 5000, "reset": 1796961600}, "graphql": {...}}, "running": 2, "started": 1, "halt": null, "machine": {"cpu": {"threads": 8, "busy": 0.79, "wait": 0.32, "seconds": 60}, "memory": {"used": 5109000000, "total": 16640000000}}}
 ```
 
 | 欄位 | 內容 |
@@ -1129,6 +1129,12 @@ PR 找不到，或關了沒合併，照舊不派，並印出原因。
 | `github` | `gh api rate_limit` 的 REST 與 GraphQL：剩多少、上限、重置的 epoch 秒。讀不到是 `null` |
 | `running`、`started` | 這一次重排之後在跑的工人數、這一次新起的 |
 | `halt` | 停派的原因，固定五種：`github-quota`、`usage-limit`、`code-changed`、`max-starts`、`docker-down`。沒停是 `null` |
+| `machine.cpu` | `threads` 是執行緒數。`busy` 是 CPU 忙幾成，`wait` 是有幾成的時間有工作在等 CPU，都是 0 到 1。兩個都是上一次記到這一次的平均，`seconds` 是這段多長。派工剛起來的第一行沒有上一次，只量 1 秒。讀不到是 `null`；核心沒開壓力統計時只有 `wait` 是 `null` |
+| `machine.memory` | `used` 與 `total`，位元組。快取不算已用。讀不到是 `null` |
+
+`busy` 高而 `wait` 低是剛好用滿，`wait` 也高才是太擠，再加工人只會互相等。
+
+量的是派工所在的那個 Linux。派工跑在虛擬機裡（例如 WSL）時，看不到外面那一層用了多少。#207 之前記的行沒有 `machine`。
 
 只放數字與這幾種原因，不放任務內文。哪一筆為什麼沒派照舊只印在輸出裡。cron 叫起的那一輪拿不到鎖就什麼都不做，那幾分鐘由在跑的這一輪記 —— 接力最晚 60 秒繞回來一次。`--only` 與 `plan` 不記。保留 `dispatch.round_log_days` 天（預設 30）：拿到鎖時看第一行，舊了才整份重寫。
 
