@@ -105,6 +105,14 @@ SUGGEST_SKILLS = {"fac-triage", "fac-spec"}
 BLOCK_FILE = ".factory/tmp/block.md"
 # 子任務的標題，規格站照 fac-spec 6 開：「<feature> 第 K 塊：…」。
 BLOCK_TITLE_RE = re.compile(r"^([A-Za-z0-9][A-Za-z0-9._-]*) 第 (\d+) 塊")
+# 實作站開 PR 之前把內文寫在這裡。PR 開不成的話，派工拿它替實作站開（腳手架 #202）。
+PR_BODY_FILE = ".factory/tmp/pr-body.md"
+# 實作站停下來要廠主選的時候，最後的輸出帶這個標題（fac-implement 3.1.2）。有它，派工就不替它推、不替它開 PR。
+ASK_RE = re.compile(r"^#*\s*要廠主決定\s*$")
+# 替實作站推、開 PR，GitHub 暫時出錯時隔幾秒再試。factory-console #763 連試三次都失敗，隔一段時間就成功。
+RESCUE_WAITS = (10, 60, 180)
+# 上一輪跑到一半被砍掉、重派的那一筆，派工在工人的目錄放這個檔案（腳手架 #203）。
+RESUMED_FILE = ".factory/tmp/resumed-{n}.md"
 # 這兩種留言之後的，就是廠主這一輪要修的。fac-review 第 5 節與 fac-verify 第 7 節的開頭。
 REWORK_MARKERS = ("## 風險說明 —", "## 證據 —")
 
@@ -126,6 +134,14 @@ NEEDS_DECLARATIONS = {"fac-implement", "fac-verify"}
 # **只比對失敗的那一輪**（結束碼不是 0）。真的撞到上限時結果是 is_error，stream-view.py 以 1 結束；
 # 成功的一輪報告裡寫到「rate limit」（講 GitHub 額度）就被當成撞上限，整座工廠停 15 分鐘（腳手架 #198）。
 LIMIT_RE = re.compile(r"hit your .{0,40}limit|usage limit|rate limit", re.I)
+
+
+# 工人不是自己失敗，是從外面被砍掉的：SIGHUP、SIGKILL、SIGTERM（容器裡的是 128 加上它）。
+KILLED_CODES = {129, 137, 143}
+# 同一筆、同一個簽名連續被砍掉幾次，就停下來等人，不再放回隊列（腳手架 #203）。
+CUT_MAX = 3
+# 次數記在 dispatch-outcome.json 的這一格。不是數字，控制台不讀它。
+CUTS_KEY = "cuts"
 
 
 def hit_limit(code: int, tail) -> bool:
@@ -159,6 +175,8 @@ GITHUB_MIN_REMAINING = 500
 # 並行時寫 dispatch-state.json、dispatch-outcome.json 與印輸出要排隊。
 # 可重入：finish 拿著它再呼叫 save_state。
 WRITE_LOCK = threading.RLock()
+# 主迴圈與工人的執行緒都會 fetch。兩個同時跑會搶 ref 的鎖，其中一個失敗。
+FETCH_LOCK = threading.Lock()
 
 # 上線站不由標籤觸發：任務停在 fac-evidence，而它的 PR 合併了（腳手架 #110）。
 # 合併就是驗證關卡的點頭，所以那時候派工自己去問 PR，不等任何人換標籤。
@@ -314,6 +332,7 @@ HALT_REASONS = {
     "usage-limit": "撞到用量上限，冷卻中",
     "code-changed": "dispatch.py 換了新版，等手上的工人結束",
     "max-starts": "這一次 run 起的工人到上限了",
+    "docker-down": "Docker 連不到，工人起不來",
 }
 
 
@@ -547,11 +566,14 @@ def load_json(factory: Path, name: str):
 def save_json(factory: Path, name: str, data):
     # 主迴圈與工人的執行緒都會寫。先複製一份再寫，寫的時候上鎖（腳手架 #128）。
     with WRITE_LOCK:
+        # 先寫旁邊再換過去。寫到一半斷電的話，原本那一份還在（腳手架 #203）。
         path = factory / name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(
+        tmp = factory / ".factory" / "tmp" / (path.name + ".tmp")
+        tmp.parent.mkdir(parents=True, exist_ok=True)
+        tmp.write_text(
             json.dumps(dict(data), ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
         )
+        os.replace(tmp, path)
 
 
 def now_utc():
@@ -577,6 +599,137 @@ def mark_done(factory: Path, key: str):
     return rec.get("started")
 
 
+def note_pid(factory: Path, key: str, pid: int):
+    """記下工人的行程。派工被砍掉而工人還活著的話，下一輪靠它認出來（腳手架 #203）。"""
+    with WRITE_LOCK:
+        running = load_json(factory, RUNNING_FILE)
+        if key in running:
+            running[key]["pid"] = pid
+            save_json(factory, RUNNING_FILE, running)
+
+
+def container_skills(conf):
+    """跑在 container 裡的站。沒有映像就一站都不算。"""
+    c = (conf.get("worker") or {}).get("container") or {}
+    return set(c.get("skills") or []) if c.get("image") else set()
+
+
+def docker_down(conf):
+    """有站要跑在 container 而 Docker 連不到，回一句原因。連得到、或用不到就回 None（腳手架 #203）。
+
+    開機後 cron 可能比 Docker 先好。不先看的話工人起不來，記成失敗，要人出手，而工人沒有錯。"""
+    if not container_skills(conf):
+        return None
+    try:
+        done = subprocess.run(["docker", "version", "--format", "{{.Server.Version}}"],
+                              capture_output=True, text=True, timeout=20)
+    except OSError as e:
+        return f"起不了 docker：{e}"
+    except subprocess.TimeoutExpired:
+        return "Docker 20 秒沒回應"
+    if done.returncode == 0:
+        return None
+    return f"Docker 連不到：{(done.stderr or '').strip()[-160:]}"
+
+
+def still_alive(factory: Path, conf, key: str, rec) -> bool:
+    """上一輪留下的這一筆，工人是不是還在跑。
+
+    只有派工被砍掉、機器沒重開時才會。行程編號會被重用，所以連指令裡的 skill 一起比。"""
+    skill = rec.get("skill") or ""
+    if rec.get("pid"):
+        try:
+            done = subprocess.run(["ps", "-ww", "-o", "command=", "-p", str(rec["pid"])],
+                                  capture_output=True, text=True)
+            if done.returncode == 0 and skill and skill in done.stdout:
+                return True
+        except OSError:
+            pass
+    if skill in container_skills(conf):
+        # 起 container 的那個行程死了，container 可能還在。標籤是 run-worker.sh 範本貼的。
+        task = MONITOR_TASK if key == MONITOR_KEY else key
+        done = subprocess.run(["docker", "ps", "-q", "--filter", f"label=fac.skill={skill}",
+                               "--filter", f"label=fac.task={task}", "--filter", f"volume={factory}"],
+                              capture_output=True, text=True)
+        return done.returncode == 0 and bool(done.stdout.strip())
+    return False
+
+
+def cut_off(factory: Path, state, outcomes, key: str, skill: str, sig, tail=()):
+    """工人跑到一半被砍掉。撤掉簽名讓它重派，回 "cut"（腳手架 #203）。
+
+    同一個簽名連續第 CUT_MAX 次就不放回去，換成 fac-needs-decision 等人，回 "stopped"：
+    每一次都斷在同一個地方的話，再派只是繞圈。"""
+    with WRITE_LOCK:
+        cuts = outcomes.setdefault(CUTS_KEY, {})
+        rec = cuts.get(key) or {}
+        count = rec.get("count", 0) + 1 if rec.get("signature") == sig else 1
+        if count < CUT_MAX:
+            cuts[key] = {"signature": sig, "skill": skill, "count": count, "at": now_utc()}
+            state.pop(key, None)
+            save_json(factory, OUTCOME_FILE, outcomes)
+            save_state(factory, state)
+            return "cut"
+        cuts.pop(key, None)
+    moved = to_decision(factory, int(key), sig)
+    with WRITE_LOCK:
+        # 換不了標籤就留著簽名，不再派，plan 印「要人出手」。
+        state[key] = STOPPED_LABEL if moved else sig
+        save_state(factory, state)
+        save_json(factory, OUTCOME_FILE, outcomes)
+    report(factory, int(key), skill, "cut", 0, tail, [], moved)
+    return "stopped"
+
+
+def recover(factory: Path, state, outcomes):
+    """拿到鎖之後、清掉 dispatch-running.json 之前：裡面還在的每一筆都是被腰斬的（腳手架 #203）。
+
+    起工人之前就記了簽名（5.5.4），而行程被砍掉就沒有人寫結果。不放回去的話，
+    那一筆每一輪都印「已經派過了」，沒有失敗留言，也沒有提醒。
+    簽名跟記下的不一樣，就是還沒起工人，或結果已經寫了，不用動。監控站沒有結果，自己會再起。"""
+    back, held = [], []
+    for key, rec in load_json(factory, RUNNING_FILE).items():
+        sig = rec.get("signature") if isinstance(rec, dict) else None
+        if not key.isdigit() or not sig or state.get(key) != sig:
+            continue
+        skill = rec.get("skill") or ""
+        if cut_off(factory, state, outcomes, key, skill, sig) == "cut":
+            back.append(f"#{key} {skill}")
+        else:
+            held.append(f"#{key} {skill}")
+            outcomes[key] = {"signature": sig, "skill": skill, "result": "stopped", "exit": None,
+                             "blocked": 0, "started": rec.get("started"), "at": now_utc()}
+            save_json(factory, OUTCOME_FILE, outcomes)
+    if back:
+        print(f"復原   上一輪派工被砍掉了。放回隊列：{'、'.join(back)}")
+    if held:
+        print(f"復原   連續 {CUT_MAX} 次跑到一半被砍掉，不再重派，等人看：{'、'.join(held)}")
+    save_json(factory, RUNNING_FILE, {})
+
+
+def write_resumed(cwd: Path, number: int, skill: str, sig, outcomes):
+    """重派被腰斬的那一筆：告訴工人上一輪可能做到一半（腳手架 #203）。不是就拿掉舊的那一份。"""
+    path = cwd / RESUMED_FILE.format(n=number)
+    rec = (outcomes.get(CUTS_KEY) or {}).get(str(number)) or {}
+    if rec.get("signature") != sig:
+        path.unlink(missing_ok=True)
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        f"# #{number} 上一輪跑到一半被砍掉了\n\n"
+        f"派工寫的（腳手架 #203）。上一個 `{skill}` 的工人沒有跑完：機器重開，或行程被砍掉。"
+        f"它不是自己失敗的。這是連續第 {rec['count']} 次，時間是 {rec['at']}（UTC）。\n\n"
+        "**它可能已經做了一部分，而且做了的留在 GitHub 上。** 動手之前先照你那份 skill 的"
+        "「上一輪斷在一半」查做到哪，做過的不要再做一次。\n", encoding="utf-8")
+    print(f"       上一輪跑到一半被砍掉了，寫了 {RESUMED_FILE.format(n=number)}")
+
+
+def fetch(factory: Path) -> bool:
+    """跟上 GitHub。--prune：合併後刪掉的 spec/<n> 不留下來，不然派工會讀到舊的規格（腳手架 #172）。"""
+    with FETCH_LOCK:
+        return git(["fetch", "-q", "--prune", "origin"], factory, check=False).returncode == 0
+
+
 def lock(factory: Path):
     """同一時間只准一輪。拿不到就回 None，呼叫端安靜地結束 —— cron 下一輪會再來。"""
     path = factory / LOCK_FILE
@@ -598,8 +751,7 @@ def sync(factory: Path, pull: bool, busy: str = ""):
     工作目錄有改動就不 pull，印出來。那些改動是廠主的，不替他處理。
     回 False 表示主 checkout 跟 GitHub 分岔了：跑在主 checkout 的站這一輪不派（腳手架 #119）。
     busy 是 run 因為主 checkout 有工人而不 pull 時，那個工人是誰（腳手架 #185）。"""
-    # --prune：合併後刪掉的 spec/<n> 不留下來，不然派工會讀到舊的規格（腳手架 #172）。
-    if git(["fetch", "-q", "--prune", "origin"], factory, check=False).returncode != 0:
+    if not fetch(factory):
         print("同步   fetch 失敗。讀到的 spec.json 可能是舊的")
         return True
     behind = git(["rev-list", "--count", "HEAD..@{upstream}"], factory, check=False)
@@ -663,18 +815,21 @@ def placeholders(factory: Path):
     return out
 
 
-def run_worker(argv, cwd, prefix=""):
-    """起工人，輸出照樣印出來，同時留最後幾行與被擋的動作。
+def run_worker(argv, cwd, prefix="", on_start=None):
+    """起工人，輸出照樣印出來，同時留最後幾行與被擋的動作。on_start 拿到它的行程編號。
 
     派工要拿它判斷工人怎麼結束的。被擋的動作不靠工人自述（#15）。"""
     tail = collections.deque(maxlen=TAIL_LINES)
     blocked = []
+    asked = None
     try:
         proc = subprocess.Popen(argv, cwd=cwd, stdout=subprocess.PIPE,
                                 stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
                                 text=True, errors="replace")
     except OSError as e:
         return 127, [f"起不了工人：{e}"], []
+    if on_start:
+        on_start(proc.pid)
     for line in proc.stdout:
         with WRITE_LOCK:
             sys.stdout.write(prefix + line)
@@ -684,7 +839,13 @@ def run_worker(argv, cwd, prefix=""):
             blocked.append(line[len(BLOCKED_PREFIX):])
         else:
             tail.append(line)
-    return proc.wait(), list(tail), blocked
+            if ASK_RE.match(line):
+                asked = line
+    lines = list(tail)
+    if asked and asked not in lines:
+        # 問題寫得長，標題被擠出最後幾行。補回去，不然派工以為它做完了（腳手架 #202）。
+        lines.insert(0, asked)
+    return proc.wait(), lines, blocked
 
 
 def pr_state(factory: Path, number: int):
@@ -723,7 +884,7 @@ def current_signature(factory: Path, number: int):
     return sig
 
 
-def report(factory: Path, number: int, skill: str, result: str, code: int, tail, blocked, moved=None):
+def report(factory: Path, number: int, skill: str, result: str, code: int, tail, blocked, moved=None, extra=""):
     """派工替工人貼一則留言。工人不需要權限，失敗也看得見（#6、#18）。
 
     失敗或停下來一定貼；往前了而有被擋的動作也貼 —— 工人的自述說沒有繞路，
@@ -732,8 +893,10 @@ def report(factory: Path, number: int, skill: str, result: str, code: int, tail,
         "failed": f"派工：`{skill}` 的工人失敗了（結束碼 {code}）。任務的狀態沒有往前。",
         "stopped": f"派工：`{skill}` 的工人結束了，但任務的狀態沒有變。它停下來了，要人看一眼。",
         "advanced": f"派工：`{skill}` 的工人做完了，過程中被擋了 {len(blocked)} 次。",
+        "cut": f"派工：`{skill}` 的工人連續 {CUT_MAX} 次跑到一半被砍掉（機器重開、記憶體不夠，或行程被砍）。"
+               "派工停下來，不再重派。先看這台機器怎麼了。",
     }[result]
-    body = head + "\n"
+    body = head + "\n" + (f"\n{extra}\n" if extra else "")
     if blocked:
         rows = "\n".join(f"| `{b.replace('|', '¦').replace('`', 'ˋ')[:200]}` |" for b in blocked[:30])
         body += (f"\n被擋下的動作（從動作紀錄來，不是工人自述）：\n\n| 動作 |\n|---|\n{rows}\n")
@@ -742,7 +905,7 @@ def report(factory: Path, number: int, skill: str, result: str, code: int, tail,
         body += (f"\n任務換成了 `{STOPPED_LABEL}`。**回答寫在這則之後的留言，或直接改內文**，"
                  f"然後把標籤換回 `{back}`。派工會把那些抄給下一個工人。\n")
     if result != "advanced":
-        text = "\n".join(tail)[-6000:]
+        text = "\n".join(tail)[-6000:] or "（沒有留下輸出）"
         body += (f"\n下面是它最後的輸出。派工不會再派這一筆，"
                  f"直到它的標籤或規格變了。\n\n~~~~text\n{text}\n~~~~\n")
     tmp = factory / ".factory" / "tmp"
@@ -797,7 +960,7 @@ def make_spec_worktree(factory: Path, base: Path, number: int):
             print("       接著用上一輪留下的 worktree（有沒 commit 的改動）")
             return tree
         git(["worktree", "remove", "--force", str(tree)], factory, check=False)
-    if git(["fetch", "-q", "--prune", "origin"], factory, check=False).returncode != 0:
+    if not fetch(factory):
         print("       fetch 失敗。從舊的預設分支開會讀到舊的規格，這一輪不派")
         return None
     start = spec_branch_ref(factory, number) or f"origin/{default_branch(factory)}"
@@ -855,6 +1018,8 @@ def catch_up(factory: Path, tree: Path, branch: str, leave_conflict: bool = Fals
             "是最新的一版（腳手架 #192）。這幾個檔案衝突了，沒有 commit：\n\n"
             + "".join(f"- `{f}`\n" for f in files)
             + "\n先解掉這幾個衝突，再 `git commit --no-edit` 完成合併，然後才做這一輪的事。"
+            "**這一輪的事如果就只是解衝突，也要做到底：推上去，換回 `fac-in-pr`。** "
+            "留在本機的 commit 沒有人看得到（腳手架 #202）。"
             "**不要 `git merge --abort`** —— 撤掉的話你讀的 skill 是舊版的。"
             "解衝突時兩邊的意思都要留：預設分支上的是已經過了關卡的東西。\n", encoding="utf-8")
         print(f"       {branch} 合併 {base} 衝突了（{len(files)} 個檔案）。留給實作站解，寫了 {MERGING_FILE}")
@@ -879,6 +1044,9 @@ def make_worktree(factory: Path, conf, number: int, skill: str = "fac-implement"
     本機分支沒有自己的 commit 的話，不沿用它，從 GitHub 上的預設分支重開。
     它停在上一次開的那一刻，讀不到之後合併的規格（腳手架 #183）。
     新的也不從主 checkout 的 HEAD 開：主 checkout 上有工人在跑時派工不 pull，HEAD 可能是舊的。
+
+    開之前先 fetch，跟規格站一樣。「前一塊合併了沒」是當下問 GitHub 的，從哪裡開卻是本機的 origin；
+    前一塊在一輪開頭 fetch 之後才合併的話，worktree 裡沒有它（腳手架 #201）。fetch 失敗回 None，這一輪不派。
     """
     root = (conf.get("isolation") or {}).get("worktree_root") or ""
     if not root or root.startswith("{{"):
@@ -890,6 +1058,9 @@ def make_worktree(factory: Path, conf, number: int, skill: str = "fac-implement"
         return make_spec_worktree(factory, base, number)
     tree = base / f"task-{number}"
     branch = f"task/{number}"
+    if not fetch(factory):
+        print("       fetch 失敗。從舊的預設分支開會讀不到剛合併的那一塊，這一輪不派")
+        return None
 
     if tree.exists():
         head = git(["rev-parse", "--abbrev-ref", "HEAD"], tree, check=False).stdout.strip()
@@ -906,7 +1077,6 @@ def make_worktree(factory: Path, conf, number: int, skill: str = "fac-implement"
     remote = git(["ls-remote", "--heads", "origin", branch], factory, check=False).stdout.strip()
     local = git(["rev-parse", "--verify", "--quiet", f"refs/heads/{branch}"], factory, check=False).returncode == 0
     if remote:
-        git(["fetch", "-q", "origin", branch], factory)
         upstream = f"origin/{branch}"
         if local and git(["merge-base", "--is-ancestor", branch, upstream], factory, check=False).returncode != 0:
             # 本機分支有 GitHub 上沒有的 commit。用本機的，不要蓋掉。
@@ -981,7 +1151,9 @@ def make_verify_tree(factory: Path, conf, number: int):
     if not git(["ls-remote", "--heads", "origin", branch], factory, check=False).stdout.strip():
         print(f"       GitHub 上沒有 {branch}。驗證站要 PR 的 commit，這一輪不起工人")
         return None
-    git(["fetch", "-q", "origin", branch], factory)
+    if not fetch(factory):
+        print("       fetch 失敗。不知道 PR 的 head 是不是最新的，這一輪不起工人")
+        return None
     git(["worktree", "add", "--detach", str(tree), f"origin/{branch}"], factory)
     head = git(["rev-parse", "--short", "HEAD"], tree).stdout.strip()
     print(f"       停在 origin/{branch} 的 {head}")
@@ -1055,7 +1227,8 @@ def write_rework(factory: Path, tree: Path, number: int):
     沒有開著的 PR 就不是退回的一輪，回 None。有就回 PR 編號。
     #70 之後 skill 已經寫了「讀兩個地方的留言」，工人照樣只讀任務那一邊，三站對同一個 commit 白跑。
     派工抄好放在 worktree 裡，工人不用自己找。"""
-    done = subprocess.run(["gh", "pr", "view", f"task/{number}", "--json", "number,state,comments,reviews"],
+    done = subprocess.run(["gh", "pr", "view", f"task/{number}", "--json",
+                           "number,state,comments,reviews,createdAt"],
                           cwd=factory, capture_output=True, text=True)
     if done.returncode != 0:
         return None
@@ -1077,6 +1250,20 @@ def write_rework(factory: Path, tree: Path, number: int):
     marks = [i for i, (_, _, body) in enumerate(items) if body.lstrip().startswith(REWORK_MARKERS)]
     after = items[marks[-1] + 1:] if marks else items
     after = [i for i in after if not i[2].lstrip().startswith("派工：")]
+    if not marks and issue.returncode == 0 and not any(i[0] > pr.get("createdAt", "") for i in after):
+        # 開了 PR 就斷掉：沒有人審查過，也沒有人說過要改什麼。照退回的一輪走，
+        # 工人找不到退回的理由，只會停下來問（腳手架 #203）。
+        path = tree / REWORK_FILE
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            f"# 這不是退回的一輪：#{number}，PR #{pr['number']}\n\n"
+            "派工寫的（腳手架 #203）。PR 開了，但審查站還沒看過，開了之後也沒有人留言。"
+            "上一輪斷在開 PR 與換標籤之間。\n\n"
+            "範圍照任務內文與規格。照 fac-implement 3.5 自檢：都做完了就只換標籤成 `fac-in-pr`，"
+            "**不用為了有新 commit 而改東西**；還差什麼就在同一個 PR 分支上做完、推上去，再換標籤。\n",
+            encoding="utf-8")
+        print(f"       PR #{pr['number']} 開了但還沒審查過，也沒有人要改什麼。接著做完")
+        return None
 
     lines = [f"# 退回的一輪：#{number}，PR #{pr['number']}", "",
              "派工抄的。這一輪的範圍就是下面這幾則（fac-implement 3.1.1）。", ""]
@@ -1239,6 +1426,114 @@ def send_back(factory: Path, number: int, pr: int, head: str):
     path.write_text(body, encoding="utf-8")
     subprocess.run(["gh", "issue", "comment", str(number), "--body-file", str(path)],
                    cwd=factory, capture_output=True, text=True)
+
+
+def committed_work(tree: Path, number: int):
+    """實作站的 worktree 移除之前，記下它 commit 到哪、PR 內文寫了什麼（腳手架 #202）。
+
+    有沒 commit 的改動、停在合併中途、不在自己的分支上，都不算做完，回 None。"""
+    if dirty(tree) or git(["rev-parse", "--verify", "--quiet", "MERGE_HEAD"], tree, check=False).returncode == 0:
+        return None
+    if git(["rev-parse", "--abbrev-ref", "HEAD"], tree, check=False).stdout.strip() != f"task/{number}":
+        return None
+    body = tree / PR_BODY_FILE
+    return {"head": git(["rev-parse", "HEAD"], tree, check=False).stdout.strip(),
+            "body": body.read_text(encoding="utf-8", errors="replace").strip() if body.is_file() else ""}
+
+
+def branch_prs(factory: Path, number: int):
+    """task/<編號> 的 PR：[{number, state}]。讀不到回 None。"""
+    done = subprocess.run(["gh", "pr", "list", "--head", f"task/{number}", "--state", "all",
+                           "--json", "number,state"], cwd=factory, capture_output=True, text=True)
+    try:
+        return json.loads(done.stdout or "[]") if done.returncode == 0 else None
+    except ValueError:
+        return None
+
+
+def finish_for_worker(factory: Path, number: int, work, rework, now, tail):
+    """實作站的 commit 做完了，卡在推送、開 PR 或換標籤：派工替它做完（腳手架 #202）。
+
+    回 (成了沒, 一句話)。不是這種情況回 (False, "")。那幾步是機械動作，停下來的話廠主沒有東西可以裁決。
+    審查站與驗證站照常對新的 head 跑，關卡不少一個。
+
+    分得出「做完了」與「停下來問」的是三件事：沒有「要廠主決定」那一段、
+    規格拆出的一塊自己那幾條都勾了、還沒有 PR 的話內文已經寫好（fac-implement 自檢過才寫）。"""
+    if not work or not work["head"] or any(ASK_RE.match(l) for l in tail):
+        return False, ""
+    head, branch = work["head"], f"task/{number}"
+    if rework and rework[1] == head:
+        return False, ""
+    base = default_branch(factory)
+    ahead = git(["rev-list", "--count", f"origin/{base}..{head}"], factory, check=False)
+    if ahead.returncode != 0 or ahead.stdout.strip() == "0":
+        return False, ""
+    block = block_of(factory, number)
+    if block:
+        text = git(["show", f"{head}:specs/{block[0]}/tasks.md"], factory, check=False)
+        if text.returncode != 0 or unticked(text.stdout, block[1]):
+            return False, f"派工沒有替它推：`specs/{block[0]}/tasks.md` 第 {block[1]} 塊還沒勾完。"
+
+    body = factory / ".factory" / "tmp" / f"pr-body-{number}.md"
+    kept = ""
+    if work["body"]:
+        body.parent.mkdir(parents=True, exist_ok=True)
+        body.write_text(work["body"] + "\n", encoding="utf-8")
+        kept = f"PR 內文留在工廠的 `.factory/tmp/{body.name}`。"
+    did, why, pushed, opened = [], "", False, None
+    for wait_s in (*RESCUE_WAITS, None):
+        why = ""
+        prs = branch_prs(factory, number)
+        if prs is None:
+            why = "讀不到 PR"
+        elif any(p.get("state") == "OPEN" for p in prs):
+            opened = next(p["number"] for p in prs if p.get("state") == "OPEN")
+        elif prs or not work["body"]:
+            # 合併或關掉過的、沒寫內文的，不是這一站斷在開 PR。
+            return False, ""
+        if not why and not pushed and remote_head(factory, number) != head:
+            # 不 force：GitHub 上有這裡沒有的 commit 就該被拒。hook 綁產品技術，這台機器上不一定跑得動，CI 會擋。
+            done = git(["push", "-q", "--no-verify", "origin", f"{head}:refs/heads/{branch}"], factory, check=False)
+            if done.returncode == 0:
+                did.append(f"把 `{head[:7]}` 推上 `{branch}`")
+            else:
+                why = f"推不上去：{done.stderr.strip()[-200:]}"
+                if "rejected" in why or "non-fast-forward" in why:
+                    break
+        pushed = pushed or not why
+        if not why and opened is None:
+            title = subprocess.run(["gh", "issue", "view", str(number), "--json", "title", "--jq", ".title"],
+                                   cwd=factory, capture_output=True, text=True).stdout.strip()
+            done = subprocess.run(["gh", "pr", "create", "--head", branch, "--base", base,
+                                   "--title", f"{title} (#{number})".strip(), "--body-file", str(body)],
+                                  cwd=factory, capture_output=True, text=True)
+            if done.returncode == 0:
+                opened = done.stdout.strip().rsplit("/", 1)[-1]
+                did.append(f"開了 PR #{opened}")
+            else:
+                why = f"開不了 PR：{done.stderr.strip()[-200:]}"
+                if not TRANSIENT_RE.search(done.stderr or ""):
+                    break
+        if not why or wait_s is None:
+            break
+        print(f"       #{number} {why}。{wait_s} 秒後再試")
+        time.sleep(wait_s)
+    if not why and now != "fac-in-pr":
+        if edit_labels(factory, number, add=["fac-in-pr"], remove=["fac-ready"]):
+            did.append("換成 `fac-in-pr`")
+        else:
+            why = "換不了標籤"
+    if why:
+        return False, f"實作站的 commit 做完了（`{head[:7]}`），派工替它收尾也沒成：{why}。{kept}"
+    text = (f"派工：`fac-implement` 的 commit 做完了，卡在最後幾步。派工替它{'、'.join(did)}（腳手架 #202）。\n\n"
+            "審查站與驗證站照常對這個 head 跑。\n\n下面是它最後的輸出。\n\n"
+            "~~~~text\n" + "\n".join(tail)[-6000:] + "\n~~~~\n")
+    path = factory / ".factory" / "tmp" / f"dispatch-{number}.md"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+    subprocess.run(["gh", "issue", "comment", str(number), "--body-file", str(path)],
+                   cwd=factory, capture_output=True, text=True)
+    return True, "、".join(did)
 
 
 def drop_worktree(factory: Path, tree: Path):
@@ -1673,7 +1968,8 @@ def edit_labels(factory: Path, number: int, add=(), remove=()):
 
 
 # GitHub 暫時出錯的樣子：5xx、逾時、連線斷掉。換標籤遇到它就隔一下重試（腳手架 #197）。
-TRANSIENT_RE = re.compile(r"\b5\d\d\b|timed? ?out|timeout|connection|EOF|temporar", re.I)
+TRANSIENT_RE = re.compile(r"\b5\d\d\b|timed? ?out|timeout|connection|EOF|temporar"
+                          r"|something went wrong while executing", re.I)
 
 
 def gh_edit(factory: Path, number: int, args):
@@ -2420,8 +2716,11 @@ def finish(factory: Path, conf, state, outcomes, job, prefix):
     """起一個工人，等它結束，判斷它怎麼結束的。並行時好幾個同時跑，寫檔要上鎖。"""
     number, skill, sig, argv, cwd, tree, rework, gate_labels = job
     key = str(number)
+    work = None
     try:
-        code, tail, blocked = run_worker(argv, cwd, prefix)
+        code, tail, blocked = run_worker(argv, cwd, prefix, lambda pid: note_pid(factory, key, pid))
+        if tree and skill == "fac-implement":
+            work = committed_work(tree, number)
     finally:
         if tree and skill in VERIFY_TREE:
             drop_verify_tree(factory, tree)
@@ -2430,7 +2729,9 @@ def finish(factory: Path, conf, state, outcomes, job, prefix):
 
     # 工人怎麼結束的。看結束碼，也看任務有沒有往前（#6、#18）。
     at = now_utc()
-    started = mark_done(factory, key)
+    # 結果寫好才從 dispatch-running.json 拿掉。先拿掉的話，斷在這中間的那一筆沒有人記得（腳手架 #203）。
+    started = (load_json(factory, RUNNING_FILE).get(key) or {}).get("started")
+    before = outcomes.get(key) or {}
     # 先改回關卡標籤再判往前了沒：主迴圈下一次排任務就會照標籤放行。
     guard_gate_labels(factory, number, gate_labels, prefix)
     sent_back = False
@@ -2441,11 +2742,23 @@ def finish(factory: Path, conf, state, outcomes, job, prefix):
             state.pop(key, None)
             save_state(factory, state)
         print(f"{prefix}       撞到用量上限。撤掉簽名，冷卻之後重派")
+    elif code < 0 or code in KILLED_CODES or (code and skill in container_skills(conf) and docker_down(conf)):
+        # 從外面被砍掉，或關機時 Docker 比派工先死。工人沒有錯，不記成失敗（腳手架 #203）。
+        result = cut_off(factory, state, outcomes, key, skill, sig, tail)
+        print(f"{prefix}       工人跑到一半被砍掉了（結束碼 {code}）。"
+              + ("放回隊列" if result == "cut" else f"連續 {CUT_MAX} 次，停下來等人看"))
     else:
         if skill == "fac-spec":
             # 規格站推到 spec/<n>。先跟上，簽名才讀得到它剛推的那一版（腳手架 #172）。
-            git(["fetch", "-q", "--prune", "origin"], factory, check=False)
+            fetch(factory)
         now = current_signature(factory, number)
+        extra = ""
+        if skill == "fac-implement" and code == 0 and now in (sig, "fac-in-pr"):
+            stuck = now == sig or (rework and remote_head(factory, number) == rework[1])
+            done, extra = finish_for_worker(factory, number, work, rework, now, tail) if stuck else (False, "")
+            if done:
+                print(f"{prefix}       實作站的 commit 做完了，卡在最後幾步。派工替它{extra}")
+                now, extra = "fac-in-pr", ""
         if rework and code == 0 and now == "fac-in-pr" and remote_head(factory, number) == rework[1]:
             print(f"{prefix}       退回的一輪沒有新 commit 就換回 fac-in-pr。送到待決定")
             send_back(factory, number, rework[0], rework[1])
@@ -2465,7 +2778,7 @@ def finish(factory: Path, conf, state, outcomes, job, prefix):
                     save_state(factory, state)
             print(f"{prefix}       工人{'失敗了' if result == 'failed' else '停下來了'}。貼一則留言到 #{number}"
                   + (f"，換成 {STOPPED_LABEL}" if moved else ""))
-            report(factory, number, skill, result, code, tail, blocked, moved)
+            report(factory, number, skill, result, code, tail, blocked, moved, extra)
         elif blocked:
             print(f"{prefix}       工人被擋了 {len(blocked)} 次。貼一則留言到 #{number}")
             report(factory, number, skill, result, code, tail, blocked)
@@ -2482,12 +2795,19 @@ def finish(factory: Path, conf, state, outcomes, job, prefix):
                 save_state(factory, state)
     if sent_back:
         result = "no-commit"
-    if result != "limit":
+    if result not in ("limit", "cut"):
         collect_feedback(factory, skill, number, result, code, tail, blocked)
     with WRITE_LOCK:
         outcomes[key] = {"signature": sig, "skill": skill, "result": result,
                          "exit": code, "blocked": len(blocked), "started": started, "at": at}
+        if result in ("limit", "cut"):
+            # 這一輪不算數。上一輪停下來問的答案還沒有人讀到，重派時要再抄一次。
+            if before.get("result") == "stopped" or before.get("answers"):
+                outcomes[key]["answers"] = True
+        else:
+            (outcomes.get(CUTS_KEY) or {}).pop(key, None)
         save_json(factory, OUTCOME_FILE, outcomes)
+        mark_done(factory, key)
     return result
 
 
@@ -2563,17 +2883,33 @@ def main(argv):
     conf = load_factory(factory)
 
     held = None
+    state = load_state(factory)
+    outcomes = load_json(factory, OUTCOME_FILE)
     if action == "run":
         held = lock(factory)
         if held is None:
             print("另一輪派工正在跑。這一輪不做事。")
             return 0
-        # 同一時間只有拿到鎖的這一輪會起工人。上一輪若被砍掉，它留下的紀錄已經沒有工人在跑。
-        save_json(factory, RUNNING_FILE, {})
+        # 拿到鎖之後才讀：等鎖的那一刻，另一輪可能剛寫完。
+        state = load_state(factory)
+        outcomes = load_json(factory, OUTCOME_FILE)
+        down = docker_down(conf)
+        if down:
+            # 先看這個再復原：Docker 沒起來就認不出 container 裡的工人還在不在。
+            print(f"{down}。這一輪不派，等它起來")
+            if only is None:
+                log_round(factory, rate_limits(factory), 0, 0, "docker-down")
+            return 0
+        left = load_json(factory, RUNNING_FILE)
+        alive = [f"#{k} {r.get('skill')}" for k, r in left.items()
+                 if isinstance(r, dict) and still_alive(factory, conf, k, r)]
+        if alive:
+            # 派工被砍掉，工人還活著。現在復原會對同一筆起第二個工人。
+            print(f"復原   上一輪派工不在了，但它起的工人還在跑：{'、'.join(alive)}。等它結束，這一輪不派")
+            return 0
+        recover(factory, state, outcomes)
         trim_rounds(factory, conf)
 
-    state = load_state(factory)
-    outcomes = load_json(factory, OUTCOME_FILE)
     worker = os.environ.get("FAC_WORKER_CMD") or conf["worker"]["command"]
     conf = fresh_conf(factory, conf)
     ap, ap_problem = autopilot(conf)
@@ -2601,6 +2937,7 @@ def main(argv):
     code = code_hash()
     stale = False
     low = None
+    down = None
     try:
         while True:
             # 主 checkout 上有工人在寫（分辨、規格、上線）就不 pull，不要從它腳下換檔（腳手架 #117）。
@@ -2639,6 +2976,17 @@ def main(argv):
                 settle(running, results)
                 continue
             low = None
+            was, down = down, docker_down(conf) if action == "run" else None
+            if down:
+                if logging:
+                    log_round(factory, quota, len(running), 0, "docker-down")
+                if not was:
+                    print(f"\n{down}。不派新的工人")
+                first = False
+                if not running:
+                    break
+                settle(running, results)
+                continue
             if action == "run" and only is None:
                 with WRITE_LOCK:
                     merge_spec_prs(factory, outcomes)
@@ -2686,9 +3034,9 @@ def main(argv):
         print("接力   換成新版的 dispatch.py 重來\n", flush=True)
         os.execv(sys.executable, [sys.executable, str(Path(__file__).resolve()), *argv[1:]])
 
-    if only is None and action == "run" and not low:
+    if only is None and action == "run" and not low and not down:
         # 監控與外迴圈等產品產線的工人都結束了才排：監控站也跑在主 checkout。
-        # GitHub 額度低的時候不排，它們也要讀 GitHub。
+        # GitHub 額度低的時候不排，它們也要讀 GitHub。Docker 連不到也不排。
         scheduled(factory, conf, state, outcomes, worker)
 
     # 沒有東西會再叫醒派工就說出來。撞到用量上限的那一筆最需要它：
@@ -2934,6 +3282,10 @@ def one_round(factory: Path, conf, action, jobs, state, outcomes, worker, ap=Non
                         drop_worktree(factory, tree)
                         mark_done(factory, key)
                         continue
+                # 上一輪留下的 worktree 可能帶著舊的內文。留著的話，派工會拿它替這一輪開 PR（腳手架 #202）。
+                (tree / PR_BODY_FILE).unlink(missing_ok=True)
+                # 派工改寫成「不是退回的一輪」也寫在同一個檔案，所以先拿掉舊的。
+                (tree / REWORK_FILE).unlink(missing_ok=True)
                 pr = write_rework(factory, tree, number)
                 if pr:
                     rework = (pr, remote_head(factory, number))
@@ -2949,7 +3301,9 @@ def one_round(factory: Path, conf, action, jobs, state, outcomes, worker, ap=Non
             cwd = tree
         if skill in SUGGEST_SKILLS:
             write_suggest_note(cwd, number, gates_for(factory, conf, ap, number, labels))
-        if (outcomes.get(key) or {}).get("result") == "stopped":
+        write_resumed(cwd, number, skill, sig, outcomes)
+        last = outcomes.get(key) or {}
+        if last.get("result") == "stopped" or last.get("answers"):
             write_answers(factory, cwd, number)
         if reviewed_label(factory) in labels:
             # 看過的是這一輪的風險說明。用掉就撕，下一輪要重看。撕不掉也沒關係，工人結束時會再撕一次。
@@ -3000,7 +3354,8 @@ def run_monitor(factory: Path, conf, outcomes, worker):
     before = ledger_last_day(factory, "量測")
     mark_started(factory, MONITOR_KEY, "fac-monitor")
     try:
-        code, tail, blocked = run_worker(worker_argv(worker, "fac-monitor", MONITOR_TASK), factory)
+        code, tail, blocked = run_worker(worker_argv(worker, "fac-monitor", MONITOR_TASK), factory,
+                                         on_start=lambda pid: note_pid(factory, MONITOR_KEY, pid))
     finally:
         started = mark_done(factory, MONITOR_KEY)
     if hit_limit(code, tail):
