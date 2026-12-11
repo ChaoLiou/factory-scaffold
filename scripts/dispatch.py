@@ -108,6 +108,10 @@ BLOCK_TITLE_RE = re.compile(r"^([A-Za-z0-9][A-Za-z0-9._-]*) 第 (\d+) 塊")
 PR_BODY_FILE = ".factory/tmp/pr-body.md"
 # 實作站停下來要廠主選的時候，最後的輸出帶這個標題（fac-implement 3.1.2）。有它，派工就不替它推、不替它開 PR。
 ASK_RE = re.compile(r"^#*\s*要廠主決定\s*$")
+# 驗證站的預覽是好的、產品卻走不到任務寫的畫面時，最後的輸出帶這個標題（fac-verify 9.1）。有它，派工退回實作站（腳手架 #219）。
+BROKEN_RE = re.compile(r"^#+\s*產品走不到任務寫的畫面\s*$")
+# 證據留言裡單獨一行，整筆都沒有可操作的畫面才寫（fac-verify 3.4.1）。派工靠它認出關卡上沒有東西可看的那一筆（腳手架 #220）。
+NO_SCREEN_RE = re.compile(r"^整筆沒有可操作的畫面：是\s*$", re.M)
 # 替實作站推、開 PR，GitHub 暫時出錯時隔幾秒再試。factory-console #763 連試三次都失敗，隔一段時間就成功。
 RESCUE_WAITS = (10, 60, 180)
 # 上一輪跑到一半被砍掉、重派的那一筆，派工在工人的目錄放這個檔案（腳手架 #203）。
@@ -891,7 +895,7 @@ def run_worker(argv, cwd, prefix="", on_start=None):
             blocked.append(line[len(BLOCKED_PREFIX):])
         else:
             tail.append(line)
-            if ASK_RE.match(line):
+            if ASK_RE.match(line) or BROKEN_RE.match(line):
                 asked = line
     lines = list(tail)
     if asked and asked not in lines:
@@ -1978,7 +1982,8 @@ def gates_for(factory: Path, conf, ap, number: int, labels):
         if hit:
             gates = {g: "stop" if any(p[g] == "stop" for _, p in hit) else "auto" for g in GATE_IDS}
             where = "這一筆" if at == number else f"主任務 #{at}"
-            return gate_result(conf, gates, f"{where}的套餐標籤：{'、'.join(n for n, _ in hit)}")
+            return {**gate_result(conf, gates, f"{where}的套餐標籤：{'、'.join(n for n, _ in hit)}"),
+                    "inherited": at != number}
         seen.add(at)
         at = parent_for_gates(factory, at)
         if at == 0 or at in seen:
@@ -1995,6 +2000,41 @@ def gates_for(factory: Path, conf, ap, number: int, labels):
     if autopilot_covers(factory, ap, number, labels):
         return {"gates": dict(ALL_AUTO), "ap": ap}
     return {"gates": dict(LEGACY_GATES), "ap": None}
+
+
+def nothing_to_see(factory: Path, outcomes, number: int, rule):
+    """停在「看證據後合併」，而關卡上沒有東西可看：派工替廠主合併（腳手架 #220）。回 (合併的依據或 None, 說明)。
+
+    廠主在主任務貼 PM 的套餐是要看畫面，而沒有畫面的那幾塊也跟著停，證據只有一張首頁。那是空關卡。
+    四件全部成立才放行，少一件就照舊停：停是從主任務沿用的、證據寫明整筆沒有可操作的畫面、
+    好撤銷 × 小範圍、CI 全綠。廠主看過嚴重性之後確認的，2026-12-11。
+
+    這裡只看要不要放行。能不能合併（衝突、勾選、隊列）照舊由 autopilot_merge 看。"""
+    if not rule.get("inherited"):
+        return None, ""
+    done = subprocess.run(["gh", "pr", "view", f"task/{number}", "--json", "headRefOid,statusCheckRollup,comments"],
+                          cwd=factory, capture_output=True, text=True)
+    if done.returncode != 0:
+        return None, ""
+    d = json.loads(done.stdout)
+    bodies = [c.get("body") or "" for c in d.get("comments") or []]
+    risk = next((b for b in reversed(bodies) if b.startswith(RISK_HEAD)), "")
+    evidence = next((b for b in reversed(bodies) if b.startswith(EVIDENCE_HEAD)), "")
+    if not NO_SCREEN_RE.search(evidence):
+        return None, ""
+    m = QUADRANT_RE.search(risk)
+    if not m or m.groups() != ("好撤銷", "小範圍"):
+        return None, "沒有可操作的畫面，但不是好撤銷 × 小範圍"
+    held = (outcomes.get(AUTOPILOT_KEY) or {}).get(str(number)) or {}
+    if reviewed_head(factory, d.get("headRefOid") or "", risk, evidence, held) is None:
+        return None, "沒有可操作的畫面，但風險說明或證據不是對現在的 head 寫的"
+    checks = d.get("statusCheckRollup") or []
+    if not checks or any((c.get("conclusion") or c.get("state") or "").upper() not in CI_OK for c in checks):
+        return None, "沒有可操作的畫面，等 CI 全綠"
+    ap = dict(rule["ap"])
+    ap["setting"] = f"{ap['setting']}。這一筆整筆沒有可操作的畫面，沒有東西可看，派工替廠主過（腳手架 #220）"
+    ap["no_screen"] = True
+    return ap, ""
 
 
 def gate_result(conf, gates, where):
@@ -2256,16 +2296,17 @@ def reworked_on(held, number: int):
     return mine.get("reworked") or mine.get("conflict") or ""
 
 
-def send_to_implement(factory: Path, outcomes, held, number: int, head: str, reason: str, body: str):
-    """autopilot 走回頭的箭頭：留言寫明為什麼、換回 fac-ready。回 (結果, 理由)。
+def send_to_implement(factory: Path, outcomes, held, number: int, head: str, reason: str, body: str,
+                      label: str = SHIP_LABEL):
+    """派工走回頭的箭頭：留言寫明為什麼、從 label 換回 fac-ready。回 (結果, 理由)。
 
-    留言開頭是「## autopilot 退回實作」，不是「派工：」—— write_rework 只略過後者，
+    留言開頭是「## autopilot 退回實作」或「## 派工退回實作」，不是「派工：」—— write_rework 只略過後者，
     所以下一輪它會進 rework.md，就是實作站這一輪的範圍。"""
     tmp = factory / ".factory" / "tmp"
     tmp.mkdir(parents=True, exist_ok=True)
     path = tmp / f"autopilot-{number}.md"
     path.write_text(body, encoding="utf-8")
-    done = gh_edit(factory, number, ["--remove-label", SHIP_LABEL, "--add-label", "fac-ready"])
+    done = gh_edit(factory, number, ["--remove-label", label, "--add-label", "fac-ready"])
     if done.returncode != 0:
         return "stop", f"{reason}。要退回實作，但換不了標籤：{done.stderr.strip()[-200:]}"
     subprocess.run(["gh", "issue", "comment", str(number), "--body-file", str(path)],
@@ -2307,6 +2348,47 @@ def autopilot_conflict(factory: Path, outcomes, held, number: int, d):
             f"**範圍只有解衝突**：讓這一塊在新的 `{base}` 上照原本的樣子動，同時不弄壞先合併的那一塊。不加別的。\n\n"
             f"審查站與驗證站會對新的 head 重跑。autopilot 等新的風險說明與證據才合併。\n")
     return send_to_implement(factory, outcomes, held, number, head, reason, body)
+
+
+def broken_section(tail):
+    """驗證站寫的「產品走不到任務寫的畫面」那一段，不含標題與後面的工廠回饋。沒有那個標題回 None。"""
+    at = next((i for i, l in enumerate(tail) if BROKEN_RE.match(l)), None)
+    if at is None:
+        return None
+    out = []
+    for l in tail[at + 1:]:
+        if re.match(r"^#{1,2}\s", l) or l.startswith("動作紀錄："):
+            break
+        out.append(l)
+    return "\n".join(out).strip()
+
+
+def verify_broken(factory: Path, outcomes, number: int, label: str, checked: str, tail):
+    """驗證站看到產品壞了：退回實作站（腳手架 #219）。回 (結果, 理由)：reworked、stop，或 (None, "") 表示不是這種情況。
+
+    以前停在 fac-needs-decision 等廠主說一句「退回」，而那裡沒有東西要他判斷。
+    不分關卡怎麼設：退回不放行任何東西，審查與驗證照常對新的 head 重跑。
+    checked 是驗證站那個 worktree 停的 commit。同一個 head 退回過一次就停，計數跟衝突、CI 紅共用。"""
+    seen = broken_section(tail)
+    if seen is None:
+        return None, ""
+    reason = "預覽是好的，產品走不到任務寫的畫面"
+    if not seen:
+        return "stop", f"{reason}，但驗證站沒有寫看到什麼"
+    head = remote_head(factory, number)
+    if not head or head != checked:
+        return "stop", f"{reason}，但 PR 的 head 讀不到或變了，不知道它看的是不是現在這一版"
+    held = outcomes.setdefault(AUTOPILOT_KEY, {})
+    if reworked_on(held, number) == head:
+        return "stop", f"{reason}。對 {head[:7]} 退回過一次了，還是不行"
+    body = (f"## 派工退回實作：{reason}\n\n"
+            f"驗證站對 `{head[:7]}` 起了預覽、重置了初始資料，都成功，但操作之後到不了任務寫的畫面（腳手架 #219）。\n\n"
+            f"它看到的：\n\n{seen}\n\n"
+            "操作的步驟在 PR 最後一則「## 證據 —」留言。\n\n"
+            "實作站：先照 fac-implement 3.1.1.2 在預覽裡重現，找到原因再改。補一條修之前會紅的測試。"
+            "在同一個 PR 分支上修，推上去，換回 `fac-in-pr`。**範圍只有這件事**，不加別的。\n\n"
+            "審查站與驗證站會對新的 head 重跑。\n")
+    return send_to_implement(factory, outcomes, held, number, head, reason, body, label)
 
 
 def failed_lines(factory: Path, checks):
@@ -2668,7 +2750,8 @@ def autopilot_merge(factory: Path, ap, number: int, outcomes=None):
             f"| | |\n|---|---|\n| 落在哪一格 | {cell} |\n| CI | 全綠 |\n"
             f"| 證據 | {seen_note} |\n{basis_rows(ap)}\n"
             "這一筆沒有人在驗證關卡上看過。"
-            + ("要停下來看，把 factory.json 的 dispatch.gates.verify 改成 stop，或在任務上換一張套餐標籤。"
+            + ("沒有畫面的子任務也要停下來看，開任務時在子任務自己貼套餐標籤。" if ap.get("no_screen") else
+               "要停下來看，把 factory.json 的 dispatch.gates.verify 改成 stop，或在任務上換一張套餐標籤。"
                if ap.get("setting") else "要停掉 autopilot，把 factory.json 的 dispatch.autopilot.enabled 改成 false。"))
     tmp = factory / ".factory" / "tmp"
     tmp.mkdir(parents=True, exist_ok=True)
@@ -2905,6 +2988,8 @@ def finish(factory: Path, conf, state, outcomes, job, prefix):
     number, skill, sig, argv, cwd, tree, rework, gate_labels = job
     key = str(number)
     work = None
+    # 驗證站的 worktree 跑完就丟，先記下它停在哪個 commit（腳手架 #219）。
+    checked = git(["rev-parse", "HEAD"], tree, check=False).stdout.strip() if tree and skill in VERIFY_TREE else ""
     try:
         code, tail, blocked = run_worker(argv, cwd, prefix, lambda pid: note_pid(factory, key, pid))
         if tree and skill == "fac-implement":
@@ -2957,6 +3042,13 @@ def finish(factory: Path, conf, state, outcomes, job, prefix):
             result = "failed"
         elif now == sig:
             result = "stopped"
+            if skill == "fac-verify":
+                back, said = verify_broken(factory, outcomes, number, sig.split("|")[0], checked, tail)
+                if back == "reworked":
+                    result = "reworked"
+                    print(f"{prefix}       {said}。退回實作站，換成 fac-ready")
+                elif back:
+                    extra = f"{said}。派工沒有退回，等你看。"
         else:
             result = "advanced"
             if skill == "fac-review" and now in REVIEW_LABELS:
@@ -3352,11 +3444,15 @@ def one_round(factory: Path, conf, action, jobs, state, outcomes, worker, ap=Non
             # 上線站的觸發是「廠主合併了 PR」，不是標籤（腳手架 #110）。
             pr = pr_state(factory, number)
             rule = gates_for(factory, conf, ap, number, labels) if pr == "OPEN" else None
-            if rule and rule["gates"]["verify"] == "auto":
+            passing, said = (rule["ap"], "") if rule and rule["gates"]["verify"] == "auto" else \
+                nothing_to_see(factory, outcomes, number, rule) if rule else (None, "")
+            if said:
+                note = f"{said}。{note}"
+            if passing:
                 if action != "run":
                     note = f"autopilot 會看能不能合併。{note}"
                 else:
-                    verdict, why = autopilot_merge(factory, rule["ap"], number, outcomes)
+                    verdict, why = autopilot_merge(factory, passing, number, outcomes)
                     if verdict == "stop" and merged_meanwhile(factory, f"task/{number}"):
                         print(f"#{number:<5} {label:22} PR 剛剛合併了")
                         pr = "MERGED"

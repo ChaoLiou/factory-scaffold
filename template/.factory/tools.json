@@ -50,9 +50,11 @@
         "Bash(gh issue edit:*)",
         "Bash(npm:*)",
         "Bash(npx:*)",
-        "Bash(python3:*)"
+        "Bash(python3:*)",
+        "Bash(.factory/preview.sh:*)",
+        "Bash(playwright:*)"
       ],
-      "why": "唯一會改產品程式碼的一站。測試與建置指令讀 checks.json。gh issue 只給 view 與 edit：它要讀任務內文、開完 PR 換成 fac-in-pr，但不開新任務、不關任務。2026-12-03 第一次派實作站，少這兩格就卡在第一步。python3：工廠自己的零件（stream-view.py、trace.py、dispatch.py）是 Python，任務要改它們，實作站得跑得了它們才驗得了。映像本來就裝了 python3。它不比 npm 多開一扇門：npm 本來就能跑任意腳本，牆是 container 與不給權杖，不是這張清單（腳手架 #88）"
+      "why": "唯一會改產品程式碼的一站。測試與建置指令讀 checks.json。gh issue 只給 view 與 edit：它要讀任務內文、開完 PR 換成 fac-in-pr，但不開新任務、不關任務。2026-12-03 第一次派實作站，少這兩格就卡在第一步。python3：工廠自己的零件（stream-view.py、trace.py、dispatch.py）是 Python，任務要改它們，實作站得跑得了它們才驗得了。映像本來就裝了 python3。它不比 npm 多開一扇門：npm 本來就能跑任意腳本，牆是 container 與不給權杖，不是這張清單（腳手架 #88）。preview.sh 與 playwright：只在瀏覽器裡出現的錯，驗證站看得到但不能修，實作站能修但看不到，每一筆都要人代查。兩站用同一個映像，瀏覽器本來就在；理由跟 python3 一樣，沒有多開一扇門（腳手架 #218）"
     },
     "fac-review": {
       "allow": [
