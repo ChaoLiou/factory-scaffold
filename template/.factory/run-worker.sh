@@ -62,7 +62,7 @@ worker=(claude -p "載入 $skill 這份 skill，然後用它處理任務 #$task�
 - 讀檔用 Read。找檔案用 find，找內容用 grep，一次一條。不要用 cat、sed -n、awk、head 拼。
 - 建檔用 Write，它會自己建目錄，不要 mkdir。改檔用 Edit，不要 sed -i、mv、python 改檔。
 - gh 的 JSON 輸出用 --jq 篩，不要接 python。
-- 被擋一次就換成上面的寫法。換了還是被擋，就停下來回報，不要找別的路繞過去。" \
+- 被擋一次就換成上面的寫法。換了還是被擋，就照 skill 寫的做；skill 沒寫就停下來回報，不要找別的路繞過去。" \
   --allowedTools "${allowed[@]}" \
   --output-format stream-json --verbose --include-partial-messages)
 

@@ -1538,7 +1538,7 @@ def write_autopilot_note(tree: Path, ap):
     path.write_text(
         "# autopilot 對這一筆生效\n\n"
         "派工寫的。規格三道是預先核准的，廠主沒有逐道看過。"
-        "規格跟 code 對不上、而你有一個建議的選項時，照 fac-implement 3.1.3 做，不停下來。\n\n"
+        "規格跟 code 對不上、或驗收條件做不到，而你有一個建議的選項時，照 fac-implement 3.1.3 做，不停下來。\n\n"
         + (f"依據：關卡設定。{source}\n" if quote is None else f"廠主原話：{quote}\n\n出處：{source}\n"),
         encoding="utf-8")
     print(f"       autopilot 生效，寫了 {AUTOPILOT_FILE}")
