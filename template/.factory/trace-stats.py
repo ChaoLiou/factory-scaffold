@@ -20,8 +20,18 @@
       "since": "...",                       # 這段期間從哪裡開始
       "thresholds": {"failed_runs", "ratio_to_median", "min_runs", "defaults": bool},
       "window": {"runs", "tokens", "cost", "seconds"},   # 這段期間的合計，3.4 token 時間用
-      "stations": {"<skill>": {"runs", "runs_in_window", "median_tokens", "median_seconds"}},
-      "outliers": [{"run", "task", "skill", "metric", "value", "median", "ratio"}],  # ratio 大的在前
+      "previous": {"since", "until", "complete", "runs", "tokens", "cost", "seconds"},
+                                            # 一樣長的上一段。complete 是 false：動作紀錄沒那麼早，比不得
+      "stations": {"<skill>": {             # 這段期間 token 多的在前
+          "runs", "runs_in_window", "median_tokens", "median_seconds",
+          "tokens_in_window", "token_share",       # 這一站的 token 合計、占全部幾成（0 到 1）
+          "token_outlier_runs", "token_outlier_share",  # token 離群的幾輪、占這一站的 token 幾成
+          "previous_tokens", "previous_token_share"}},  # 上一段的同兩個數字
+      "outlier_runs": <離群的輪數>,          # 一輪只數一次
+      "outliers": [{"run", "task", "skill", "ratio", "metrics"}],  # 一輪一筆，ratio 大的在前
+                                            # metrics 是 {"tokens"|"seconds": {"value", "median", "ratio"}}，
+                                            # 只有離群的那幾項；ratio 是其中最大的
+      "report_outliers": [...],             # 同一個形狀。每一站 token 最多的 3 筆，報告只列這些
       "failed":   [{"task", "skill", "runs": [...]}],     # 同一站對同一筆任務失敗 failed_runs 輪以上
       "skipped":  <讀不懂的檔案數>
     }
@@ -43,6 +53,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULTS = {"failed_runs": 2, "ratio_to_median": 2, "min_runs": 3}
 FAILED = {"error", "no-result"}
+# 報告每一站列幾輪離群。全部列出來沒有人讀（腳手架 #210）。
+REPORT_PER_STATION = 3
 
 
 def config():
@@ -121,6 +133,18 @@ def load(trace_dir):
     return runs, skipped
 
 
+def num(v):
+    return v if isinstance(v, (int, float)) and not isinstance(v, bool) else 0
+
+
+def total(rs, k):
+    return round(sum(num(r[k]) for r in rs), 4)
+
+
+def share(part, whole):
+    return round(part / whole, 3) if whole else None
+
+
 def main(argv):
     since_arg = None
     if argv[:1] == ["--since"] and len(argv) == 2:
@@ -128,7 +152,10 @@ def main(argv):
     elif argv:
         sys.exit("用法：.factory/trace-stats.py [--since <YYYY-MM-DD、ISO 8601 或 YYYYMMDD-HHMMSS>]")
     since = parse_since(since_arg)
+    now = datetime.now(timezone.utc)
     since_ns = int(since.timestamp() * 1e9)
+    prev_since = since - max(now - since, timedelta(0))
+    prev_ns = int(prev_since.timestamp() * 1e9)
     trace_dir, th = config()
     runs, skipped = load(trace_dir) if trace_dir.is_dir() else ([], 0)
 
@@ -136,35 +163,54 @@ def main(argv):
     for r in runs:
         by_skill.setdefault(r["skill"], []).append(r)
     window = [r for r in runs if r["start"] >= since_ns]
+    previous = [r for r in runs if prev_ns <= r["start"] < since_ns]
 
     def med(xs):
         xs = [x for x in xs if isinstance(x, (int, float))]
         return statistics.median(xs) if xs else None
-
-    stations = {
-        s: {
-            "runs": len(rs),
-            "runs_in_window": sum(1 for r in rs if r["start"] >= since_ns),
-            "median_tokens": med(r["tokens"] for r in rs),
-            "median_seconds": med(r["seconds"] for r in rs),
-        }
-        for s, rs in sorted(by_skill.items(), key=lambda kv: str(kv[0]))
-    }
 
     outliers = []
     for r in window:
         others = [o for o in by_skill[r["skill"]] if o is not r]
         if len(others) < th["min_runs"]:
             continue
+        metrics = {}
         for metric in ("tokens", "seconds"):
             v, m = r[metric], med(o[metric] for o in others)
             if not isinstance(v, (int, float)) or not m:
                 continue
             if v >= th["ratio_to_median"] * m:
-                outliers.append({"run": r["run"], "task": r["task"], "skill": r["skill"],
-                                 "metric": metric, "value": v, "median": m, "ratio": round(v / m, 2)})
+                metrics[metric] = {"value": v, "median": m, "ratio": round(v / m, 2)}
+        if metrics:
+            # 一輪一筆。token 與時間各算一筆的話，同一輪會被數兩次（腳手架 #210）。
+            outliers.append({"run": r["run"], "task": r["task"], "skill": r["skill"],
+                             "ratio": max(x["ratio"] for x in metrics.values()), "metrics": metrics})
 
     outliers.sort(key=lambda o: -o["ratio"])
+
+    tokens_of = {r["run"]: num(r["tokens"]) for r in window}
+    all_tokens, all_previous = total(window, "tokens"), total(previous, "tokens")
+    stations, report_outliers = {}, []
+    for s, rs in by_skill.items():
+        mine = total((r for r in window if r["skill"] == s), "tokens")
+        before = total((r for r in previous if r["skill"] == s), "tokens")
+        heavy = [o["run"] for o in outliers if o["skill"] == s and "tokens" in o["metrics"]]
+        stations[s] = {
+            "runs": len(rs),
+            "runs_in_window": sum(1 for r in rs if r["start"] >= since_ns),
+            "median_tokens": med(r["tokens"] for r in rs),
+            "median_seconds": med(r["seconds"] for r in rs),
+            "tokens_in_window": mine,
+            "token_share": share(mine, all_tokens),
+            "token_outlier_runs": len(heavy),
+            "token_outlier_share": share(sum(tokens_of[h] for h in heavy), mine),
+            "previous_tokens": before,
+            "previous_token_share": share(before, all_previous),
+        }
+    stations = dict(sorted(stations.items(), key=lambda kv: (-kv[1]["tokens_in_window"], str(kv[0]))))
+    for s in stations:
+        report_outliers += sorted((o for o in outliers if o["skill"] == s),
+                                  key=lambda o: -tokens_of[o["run"]])[:REPORT_PER_STATION]
 
     fails = {}
     for r in window:
@@ -173,13 +219,17 @@ def main(argv):
     failed = [{"task": t, "skill": s, "runs": rs}
               for (t, s), rs in sorted(fails.items(), key=lambda kv: str(kv[0])) if len(rs) >= th["failed_runs"]]
 
-    total = lambda k: round(sum(r[k] for r in window if isinstance(r[k], (int, float))), 4)
+    sums = lambda rs: {"runs": len(rs), **{k: total(rs, k) for k in ("tokens", "cost", "seconds")}}
     out = {
         "since": since.isoformat(),
         "thresholds": th,
-        "window": {"runs": len(window), "tokens": total("tokens"), "cost": total("cost"), "seconds": total("seconds")},
+        "window": sums(window),
+        "previous": {"since": prev_since.isoformat(), "until": since.isoformat(),
+                     "complete": bool(runs) and min(r["start"] for r in runs) <= prev_ns, **sums(previous)},
         "stations": stations,
+        "outlier_runs": len(outliers),
         "outliers": outliers,
+        "report_outliers": report_outliers,
         "failed": failed,
         "skipped": skipped,
     }

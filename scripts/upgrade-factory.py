@@ -23,6 +23,8 @@
    權限要直接寫進 index 才帶得過去（腳手架 #179）。
 7. 印出腳手架從上一版到這一版改了哪些**非共用**的範本檔案。它們不會自動換，
    因為那座工廠可能已經填過或改過，要人看。
+8. 印出工廠的宣告裡跟範本不一樣的說明文字（note、*_note、why）。宣告不是共用檔案，升級不換它，
+   說明文字就會一直停在建廠那天，讀到的人照著舊的做（腳手架 #206）。
 
 除了第 6 步的 `git add --chmod`，它不做 git 的事：不 commit、不推、不開 PR。那些在對話裡做，見範本 CLAUDE.md
 「廠主要升級腳手架」那一節。
@@ -74,6 +76,36 @@ def replace_region(factory_text: str, template_text: str, rel: str) -> str:
     _, tail = rest.split(sh.END, 1)
     body = template_text.split(sh.START, 1)[1].split(sh.END, 1)[0]
     return head + sh.START + body + sh.END + tail
+
+
+def stale_notes(tmpl, fact, path=""):
+    """範本有、工廠的不一樣或沒有的說明文字。只走物件，不走清單：清單是工廠自己填的。"""
+    out = []
+    for k, v in tmpl.items():
+        here = f"{path}.{k}" if path else k
+        mine = fact.get(k) if isinstance(fact, dict) else None
+        if isinstance(v, dict):
+            # 工廠沒有這一整段，前面列的「非共用的範本檔案」已經說了，不再逐條印。
+            if isinstance(mine, dict):
+                out += stale_notes(v, mine, here)
+        elif isinstance(v, str) and (k in ("note", "why") or k.endswith("_note")) and mine != v:
+            out.append(here)
+    return out
+
+
+def note_gaps(factory: Path, wanted):
+    """每一份宣告跟範本不一樣的說明文字。讀不懂的檔案跳過：宣告壞了由派工與 CI 叫。"""
+    out = []
+    for src in sorted((TEMPLATE / ".factory").glob("*.json")):
+        rel = src.relative_to(TEMPLATE).as_posix()
+        if rel in wanted or src.name == "manifest.json" or not (factory / rel).is_file():
+            continue
+        try:
+            got = stale_notes(json.loads(sh._read(src)), json.loads(sh._read(factory / rel)))
+        except ValueError:
+            continue
+        out += [f"{rel} 的 {k}" for k in got]
+    return out
 
 
 def main(argv) -> int:
@@ -185,6 +217,11 @@ def main(argv) -> int:
         print("\n腳手架也改了這些非共用的範本檔案。它們沒有換，要人看要不要照著改：")
         for rel in others:
             print(f"  {rel}")
+    notes = note_gaps(factory, wanted)
+    if notes:
+        print("\n這幾段說明文字跟範本不一樣。它們沒有換：工廠自己改過的就留著，只是舊了就照範本換：")
+        for n in notes:
+            print(f"  {n}")
     return 0
 
 
