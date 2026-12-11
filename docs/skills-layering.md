@@ -190,7 +190,7 @@ flowchart LR
 | `.factory/push-spec.sh`、`.factory/spec-git.sh` | 整個檔案 | 規格站唯一拿得到的 git。工人寫不了它，雜湊再守一道。它不推改了 `approved` 的版本 |
 | `.factory/push-log.sh` | 整個檔案 | 監控站唯一拿得到的 git。只推 `docs/factory-log.md`，推的那一段用 `spec-git.sh` |
 | `.factory/approve-spec.sh` | 整個檔案 | 代設核准。只改一道的 `approved`，帶廠主原話留紀錄。規格站拿不到它 |
-| `.factory/preview.sh` | 整個檔案 | 驗證站唯一拿得到的預覽指令。它只跑合約宣告寫的那幾條 |
+| `.factory/preview.sh` | 整個檔案 | 預覽指令，驗證站與實作站用。它只跑合約宣告寫的那幾條 |
 | `.factory/gh-events.py` | 整個檔案 | 監控站唯一拿得到的 GitHub。它只印結構化欄位，改了就等於讓字進得來 |
 | `.factory/ci.py`、`.github/workflows/factory-checks.yml` | 整個檔案 | CI 骨架。「要擋什麼」是共用的，「怎麼擋」在工廠自己的 `checks.json`。改了骨架就等於改了 CI 擋不擋 |
 | `.factory/trace.py` | 整個檔案 | 把動作紀錄轉成 span。skill 讀的格式定死，轉換每座各寫一份格式就分岔 |

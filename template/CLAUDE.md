@@ -126,6 +126,8 @@ python3 .factory/dispatch.py run --only <任務編號>
 
 他確認了：整座工廠就改 `dispatch.gates`，commit 訊息寫他確認的話，合併進預設分支；只有一筆就在那筆任務貼套餐的標籤。改嚴不用確認。
 
+子任務沿用主任務的套餐時，有一個例外：整筆沒有可操作的畫面、好撤銷 × 小範圍、CI 全綠的那一塊，「看證據後合併」由派工過。要它也停，就在那筆子任務自己貼套餐標籤。
+
 改了不用重啟，派工下一次排任務就用新的。這座工廠沒有 `dispatch.gates` 而有 `dispatch.autopilot` 的話照舊跑；要改的時候換成 `dispatch.gates`。見腳手架的 `docs/factory.md` 5.5.7。
 
 ### 在對話裡幫廠主開任務
