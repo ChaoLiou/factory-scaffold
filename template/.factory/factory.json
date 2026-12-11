@@ -27,6 +27,7 @@
     "improve_every_days": 7,
     "parallel": 1,
     "limit_cooldown_minutes": 15,
+    "max_starts_per_station": 5,
     "github_min_remaining": 500,
     "round_log_days": 30,
     "merge_method": "merge",
@@ -38,7 +39,7 @@
       "verify": "stop",
       "note": "人要介入的五格。stop 是停下來等廠主，auto 是派工替他過。四個套餐各是哪一組見 .factory/gates.json。改了不用重啟，派工下一次排任務就用新的。單一任務貼套餐的標籤蓋過它。不管怎麼設都照樣停的：難撤銷 × 大範圍、fac-needs-info、fac-needs-decision、工人失敗或停下來、外迴圈。把哪一格改成 auto 之前先看嚴重性。見腳手架的 docs/factory.md 5.5.7"
     },
-    "note": "排程不是一個服務。派工看工廠帳本的最後一列，自己算該不該跑監控與外迴圈。parallel 是能並行的站同時最多幾個工人。哪幾站能並行，看 .factory/dispatch.py 的 PARALLEL_OK，這裡不抄；其他站跑在主 checkout，一次一個。一個工人結束派工就重排，空出的位子馬上補。limit_cooldown_minutes 是撞到用量上限之後幾分鐘內不起任何工人。github_min_remaining 是 GitHub 額度剩下少於多少就不派新的工人，留給進行中的。round_log_days 是 .factory/dispatch-rounds.jsonl 留幾天：派工每一次重排記一行額度、工人數與停派原因。poll 宣告叫醒派工的是什麼：cron 或 manual。cron 時派工每一輪看 crontab 裡有沒有它，manual 時每一輪結尾提醒 —— 撞到用量上限的那一筆不會自己重派"
+    "note": "排程不是一個服務。派工看工廠帳本的最後一列，自己算該不該跑監控與外迴圈。parallel 是能並行的站同時最多幾個工人。哪幾站能並行，看 .factory/dispatch.py 的 PARALLEL_OK，這裡不抄；其他站跑在主 checkout，一次一個。一個工人結束派工就重排，空出的位子馬上補。limit_cooldown_minutes 是撞到用量上限之後幾分鐘內不起任何工人。max_starts_per_station 是同一筆任務在同一站最多起幾次，退回的也算，到了就換成 fac-needs-decision 等廠主；規格站每一道各自算，撞到用量上限與被砍掉的不算。github_min_remaining 是 GitHub 額度剩下少於多少就不派新的工人，留給進行中的。round_log_days 是 .factory/dispatch-rounds.jsonl 留幾天：派工每一次重排記一行額度、工人數與停派原因。poll 宣告叫醒派工的是什麼：cron 或 manual。cron 時派工每一輪看 crontab 裡有沒有它，manual 時每一輪結尾提醒 —— 撞到用量上限的那一筆不會自己重派"
   },
 
   "deploy": {
