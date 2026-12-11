@@ -12,6 +12,7 @@
 # 它做的事，依序：
 #   1. 驗 <feature> 是一個目錄名，不是路徑。specs/<feature>/spec.json 要存在。
 #   2. 確認在 spec/<issue> 上（派工開的 worktree），而且本機沒有還沒推的 commit。有就停。
+#      design 寫出來之後，先跟別的規格比對要改的檔案（spec-overlap.py，腳手架 #223）。有重疊而還沒寫怎麼處理就停。
 #   3. 有 --remove 就刪掉 ui/ 底下那幾個檔案。只准 ui/，不准別的。
 #   4. 有改動才蓋 spec.json 的 updated_at。工人沒有時鐘，它寫的時間是猜的。
 #   5. 只 commit specs/<feature>/，連同 ui/ 底下的畫面方案。暫存區裡別的東西原樣留著。
@@ -107,6 +108,12 @@ open_pr() {
     || fail "推上去了，但開不了 PR。派工下一輪看到 phase 是 $now 會再叫規格站；或手動開 $target → $branch"
   echo "push-spec：開了 $pr"
 }
+
+# 跟還沒做完的規格改到同一批檔案，要先寫怎麼處理才推（腳手架 #223）。spec_git_init 剛 fetch 過。
+# 排在刪方案之前：擋下來時什麼都還沒動，同一行指令可以照樣再跑。
+if [[ -n $(git status --porcelain -- "$dir") ]]; then
+  python3 .factory/spec-overlap.py "$feature" || fail "沒推，什麼都沒動。照上面寫那一節，再跑一次"
+fi
 
 # 刪淘汰的方案。全部驗過才動手：一個不合格就一個都不刪。
 # 路徑是相對 ui/ 的。不准絕對路徑、不准 ..、不准點開頭的段 —— 只能落在 ui/ 底下。

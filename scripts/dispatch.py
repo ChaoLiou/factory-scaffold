@@ -172,6 +172,12 @@ REPLAN_SECONDS = 60
 # 一次 run 最多起幾個工人。上限是保險：超過就印出來，剩下的交給下一次被叫醒。
 MAX_STARTS = 50
 
+# 同一筆任務在同一站最多起幾次，到了就停下來等廠主（腳手架 #224）。退回的也算，不管誰退回。
+# 別的上限都對同一個 head 或同一個簽名，每退回一輪就換，等於重來。
+# 撞到用量上限與被砍掉的不算。factory.json 的 dispatch.max_starts_per_station 有給就蓋過它。
+STATION_MAX = 5
+STATION_KEY = "station_starts"
+
 # GitHub 的 REST 額度剩下少於這個數，就不派新的工人、不排新的一輪（腳手架 #180）。
 # 派工、工人、控制台共用廠主帳號的額度，用光了整座工廠一起停。留給進行中的工人。
 # factory.json 的 dispatch.github_min_remaining 有給就蓋過它。
@@ -711,12 +717,101 @@ def still_alive(factory: Path, conf, key: str, rec) -> bool:
     return False
 
 
+def station_of(skill: str, spec):
+    """次數算在哪一格。規格站每一道各自算：一筆正常就要起好幾次（腳手架 #224）。"""
+    if skill != "fac-spec":
+        return skill
+    if (spec or {}).get("phase") in ("implementing", "done"):
+        return f"{skill} 收尾"
+    approvals = (spec or {}).get("approvals") or {}
+    stage = next((s for s in SPEC_STAGES if not (approvals.get(s) or {}).get("approved")), "拆子任務")
+    return f"{skill} {stage}"
+
+
+def station_max(conf) -> int:
+    try:
+        return max(1, int((conf.get("dispatch") or {}).get("max_starts_per_station", STATION_MAX)))
+    except (TypeError, ValueError):
+        return STATION_MAX
+
+
+def station_starts(outcomes, key: str, station: str):
+    return ((outcomes.get(STATION_KEY) or {}).get(key) or {}).get(station) or []
+
+
+def count_start(outcomes, key: str, station: str, skill: str):
+    """起工人之前記一次，帶為什麼起。呼叫端拿著 WRITE_LOCK，自己存檔。"""
+    rows = outcomes.setdefault(STATION_KEY, {}).setdefault(key, {}).setdefault(station, [])
+    last = outcomes.get(key) or {}
+    back = ((outcomes.get(AUTOPILOT_KEY) or {}).get(key) or {}).pop("back", None) if skill == "fac-implement" else None
+    if back:
+        why = f"派工退回：{back}"
+    elif not rows:
+        why = "第一次"
+    elif last.get("result") == "stopped":
+        why = "停下來，回答之後再派"
+    elif last.get("result") == "failed":
+        why = "失敗之後再派"
+    elif last.get("result") == "redo":
+        why = "風險說明對不上 PR 的 head，重跑"
+    elif skill in ("fac-implement", "fac-spec"):
+        why = "退回，理由在任務的留言"
+    else:
+        why = "又走到這一站"
+    rows.append({"at": now_utc(), "why": why})
+
+
+def uncount_start(outcomes, key: str):
+    """最後起的那一次不算：撞到用量上限或被砍掉。沒有做完任何事，不是繞圈。呼叫端拿著 WRITE_LOCK。"""
+    stations = (outcomes.get(STATION_KEY) or {}).get(key) or {}
+    # 一筆任務同時只有一個工人，所以沒有結果、時間最晚的那一列就是它。
+    open_rows = [rows for rows in stations.values() if rows and "result" not in rows[-1]]
+    if open_rows:
+        max(open_rows, key=lambda rows: rows[-1].get("at", "")).pop()
+
+
+RESULT_WORDS = {"advanced": "往前了", "stopped": "停下來", "failed": "失敗", "reworked": "退回實作站",
+                "redo": "要重跑", "no-commit": "沒有新 commit"}
+
+
+def station_full(factory: Path, state, outcomes, number: int, label: str, station: str, most: int):
+    """這一站起滿了：換成 fac-needs-decision，留言列出每一次（腳手架 #224）。換不了標籤就下一次重排再試。
+
+    計數在這裡歸零。廠主回答完換回去就是重新開始算，不歸零的話馬上又停。"""
+    key = str(number)
+    if not to_decision(factory, number, label):
+        print("       換不了標籤。下一次重排再試")
+        return
+    with WRITE_LOCK:
+        rows = station_starts(outcomes, key, station)
+        table = "\n".join(f"| {i} | {r.get('at', '')} | {r.get('why', '')} | {RESULT_WORDS.get(r.get('result'), '不知道')} |"
+                          for i, r in enumerate(rows, 1))
+        ((outcomes.get(STATION_KEY) or {}).get(key) or {}).pop(station, None)
+        # 記成停下來：換回去再派時，write_answers 才會把廠主的回答抄給工人。
+        outcomes[key] = {**(outcomes.get(key) or {}), "result": "stopped", "at": now_utc()}
+        state[key] = STOPPED_LABEL
+        save_json(factory, OUTCOME_FILE, outcomes)
+        save_state(factory, state)
+    tmp = factory / ".factory" / "tmp"
+    tmp.mkdir(parents=True, exist_ok=True)
+    path = tmp / f"dispatch-{number}.md"
+    path.write_text(
+        f"派工：這一筆在同一站（`{station}`）起過 {len(rows)} 次了，停下來等你。\n\n"
+        f"上限是 {most} 次，退回的也算。再派多半只是繞圈（腳手架 #224）。\n\n"
+        f"| 次 | 開始（UTC） | 為什麼起 | 結果 |\n|---|---|---|---|\n{table}\n\n"
+        f"任務換成了 `{STOPPED_LABEL}`。看是需求寫得不夠清楚、還是該拆小，**寫在這則之後的留言，或直接改內文**，"
+        f"然後把標籤換回 `{label}`。換回去之後重新從 0 算。\n", encoding="utf-8")
+    subprocess.run(["gh", "issue", "comment", key, "--body-file", str(path)],
+                   cwd=factory, capture_output=True, text=True)
+
+
 def cut_off(factory: Path, state, outcomes, key: str, skill: str, sig, tail=()):
     """工人跑到一半被砍掉。撤掉簽名讓它重派，回 "cut"（腳手架 #203）。
 
     同一個簽名連續第 CUT_MAX 次就不放回去，換成 fac-needs-decision 等人，回 "stopped"：
     每一次都斷在同一個地方的話，再派只是繞圈。"""
     with WRITE_LOCK:
+        uncount_start(outcomes, key)
         cuts = outcomes.setdefault(CUTS_KEY, {})
         rec = cuts.get(key) or {}
         count = rec.get("count", 0) + 1 if rec.get("signature") == sig else 1
@@ -2312,7 +2407,7 @@ def send_to_implement(factory: Path, outcomes, held, number: int, head: str, rea
     subprocess.run(["gh", "issue", "comment", str(number), "--body-file", str(path)],
                    cwd=factory, capture_output=True, text=True)
     held.setdefault(str(number), {}).update(
-        {"reworked": head, "reason": None, "at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")})
+        {"reworked": head, "reason": None, "back": reason, "at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")})
     if (held.get(UPDATING_KEY) or {}).get("number") == number:
         held.pop(UPDATING_KEY)
     save_json(factory, OUTCOME_FILE, outcomes)
@@ -2568,7 +2663,7 @@ def merge_group_runs(factory: Path, pr: str, since: str):
     讀不到回 None。"""
     done = subprocess.run(
         ["gh", "run", "list", "--event", "merge_group", "--limit", "100",
-         "--json", "databaseId,status,conclusion,headBranch,createdAt"],
+         "--json", "databaseId,status,conclusion,headBranch,createdAt,url"],
         cwd=factory, capture_output=True, text=True,
     )
     if done.returncode != 0:
@@ -2578,14 +2673,60 @@ def merge_group_runs(factory: Path, pr: str, since: str):
             if mark in (r.get("headBranch") or "") and (r.get("createdAt") or "") >= since]
 
 
-def queue_kick(factory: Path, outcomes, held, number: int, pr: str, head: str):
+def kicked_by_front(factory: Path, run, base: str):
+    """merge group 的 CI 紅了，那一組底下是不是疊著還沒合併的 PR（腳手架 #222）。
+
+    分支名最後一段是這一組疊在哪個 commit 上。排第一的，那是當時的預設分支；
+    排後面的，那是前一組合出來的 commit，前一筆合併了它才會進預設分支。
+    它在預設分支裡，紅的就是這一筆跟現在的 base 合起來的樣子，合了 base 重現得出來。
+    不在，就是前面那一筆也被踢了，紅的可能是它。認不出來或 fetch 失敗回 None。"""
+    m = re.search(r"-([0-9a-f]{40})$", run.get("headBranch") or "")
+    if not m or not fetch(factory):
+        return None
+    if git(["cat-file", "-e", f"{m.group(1)}^{{commit}}"], factory, check=False).returncode != 0:
+        # 前一組沒合併，它的 commit 就不在任何分支上，fetch 不會帶回來。
+        return True
+    return git(["merge-base", "--is-ancestor", m.group(1), f"origin/{base}"], factory, check=False).returncode != 0
+
+
+def queue_red(factory: Path, outcomes, held, number: int, d, run):
+    """merge group 上的 CI 真的紅了：比照 autopilot_ci_red 退回實作站（腳手架 #222）。
+
+    先合併的那一邊已經在預設分支上、過了關卡，要讓的是還沒合併的這一邊。
+    同一個 head 退回過一次就停，計數跟衝突、CI 紅共用。"""
+    head = d.get("headRefOid") or ""
+    pr = str(d["number"])
+    base = d.get("baseRefName") or default_branch(factory)
+    reason = "merge queue 上的 CI 紅了"
+    if head and reworked_on(held, number) == head:
+        return "stop", f"{reason}。對 {head[:7]} 退回過一次了，還是不行"
+    url = run.get("url") or ""
+    lines = failed_lines(factory, [{"detailsUrl": url, "conclusion": "FAILURE"}])
+    log = ("```\n" + "\n".join(lines) + "\n```") if lines else \
+        f"派工讀不到失敗的那幾行。自己跑 `gh run view {run.get('databaseId')} --log-failed`。"
+    body = (f"## autopilot 退回實作：PR #{pr} 在 merge queue 上的 CI 紅了\n\n"
+            f"PR 自己的 CI 是綠的，跟現在的 `{base}` 合起來才紅。head 是 `{head[:7]}`。"
+            f"**PR 的 checks 看不到原因**，紅的是這一次：{url}\n\n"
+            f"失敗的那幾行：\n\n{log}\n\n"
+            f"實作站：先把 `{base}` 合進這個 PR 分支。**git 不報衝突不代表沒事** —— 兩邊加在不同行，合得起來而型別或測試不過。"
+            "合完跑 `checks.json` 的指令，重現上面那幾行，修到綠，推上去，換回 `fac-in-pr`。"
+            f"`{base}` 上已經有的東西優先：同一個值有兩個名字，就改用先合併的那一個。"
+            "**範圍只有讓它綠**，不加別的。**不要刪測試或放寬檢查讓它綠**。\n\n"
+            "審查站與驗證站會對新的 head 重跑。同一個 head 再紅一次，autopilot 就停下來等廠主（腳手架 #222）。\n")
+    return send_to_implement(factory, outcomes, held, number, head, reason, body)
+
+
+def queue_kick(factory: Path, outcomes, held, number: int, d):
     """排進去的 head 不在隊列裡、也沒合併：被踢出來了。回 (結果, 理由)。
 
     merge group 上的 CI 是被取消的，不是紅的，就自己再排一次（腳手架 #168）。
     取消多半是有人直接推了預設分支：規格站的 push-spec.sh、監控站的 push-log.sh、控制台的核准。
     base 一變，隊列裡的 merge group 全部重建，跑到一半的 CI 被取消，GitHub 當成 failed_checks 踢人。
     那不是 code 的問題，也不是要廠主判斷的事。同一個 head 重排 REQUEUE_MAX 次還被踢才停。
-    merge group 上真的紅了照樣停：PR 自己綠、跟 base 合起來紅，是兩邊誰該讓的事。"""
+    merge group 上真的紅了，退回實作站，見 queue_red（腳手架 #222）。
+    底下疊著沒合併的 PR 時不算這一筆的，跟被取消一樣重排。"""
+    pr = str(d["number"])
+    head = (d.get("headRefOid") or "")[:7]
     mine = held.setdefault(str(number), {})
     runs = merge_group_runs(factory, pr, mine.get("queued_at", ""))
     if runs is None:
@@ -2593,24 +2734,36 @@ def queue_kick(factory: Path, outcomes, held, number: int, pr: str, head: str):
     if any((r.get("status") or "").lower() != "completed" for r in runs):
         return "wait", f"{head} 被移出 merge queue，merge group 上的 CI 還沒停"
     ends = {(r.get("conclusion") or "").lower() for r in runs}
-    if not runs or ends - {"cancelled", "skipped", "success"}:
-        why = "merge group 上的 CI 紅了" if runs else "找不到 merge group 上的 CI，可能是有人把它移出隊列"
-        return "stop", f"merge queue 把 {head} 退回來了：{why}。推新的 commit，或自己再排一次"
+    if not runs:
+        return "stop", (f"merge queue 把 {head} 退回來了：找不到 merge group 上的 CI，可能是有人把它移出隊列。"
+                        "推新的 commit，或自己再排一次")
+    what = "merge group 上的 CI 被取消"
+    if ends - {"cancelled", "skipped", "success"}:
+        # 重排過的話有好幾次，看最後紅的那一次。
+        red = max((r for r in runs if (r.get("conclusion") or "").upper() in CI_RED),
+                  key=lambda r: r.get("createdAt") or "", default=None)
+        front = kicked_by_front(factory, red, d.get("baseRefName") or default_branch(factory)) if red else None
+        if front is False:
+            return queue_red(factory, outcomes, held, number, d, red)
+        if front is None:
+            return "stop", (f"merge queue 把 {head} 退回來了：merge group 上的 CI 紅了，"
+                            "判斷不了是不是這一筆的問題。推新的 commit，或自己再排一次")
+        what = "merge group 上的 CI 紅了，而排在前面的那一筆也沒合併，不一定是這一筆的問題"
     again = mine.get("requeued") or {}
     times = again.get("n", 0) if again.get("head") == head else 0
     if times >= REQUEUE_MAX:
-        return "stop", (f"merge queue 把 {head} 退回來了，merge group 上的 CI 被取消。"
+        return "stop", (f"merge queue 把 {head} 退回來了，{what}。"
                         f"自己重排了 {times} 次還是被踢，停下來")
     asked = datetime.now(timezone.utc)
     err = enqueue(factory, pr)
     if err:
         verdict, why = enqueue_refused(err)
-        return verdict, f"merge group 上的 CI 被取消，要重排。{why}"
+        return verdict, f"{what}，要重排。{why}"
     mine.update({"requeued": {"head": head, "n": times + 1},
                  "queued_at": asked.strftime("%Y-%m-%dT%H:%M:%SZ")})
     save_json(factory, OUTCOME_FILE, outcomes)
-    print(f"       #{number} merge group 上的 CI 被取消、被踢出隊列。重排 {head}（第 {times + 1} 次）")
-    return "wait", f"merge group 上的 CI 被取消，重排了 {head}（第 {times + 1} 次）"
+    print(f"       #{number} 被踢出隊列：{what}。重排 {head}（第 {times + 1} 次）")
+    return "wait", f"{what}，重排了 {head}（第 {times + 1} 次）"
 
 
 def autopilot_update_branch(factory: Path, outcomes, held, number: int, pr: str, head: str):
@@ -2648,7 +2801,8 @@ def autopilot_merge(factory: Path, ap, number: int, outcomes=None):
     跟兄弟塊衝突也不是。派工退回實作站，見 autopilot_conflict（腳手架 #130）。
     CI 紅也不是。派工退回實作站，見 autopilot_ci_red（腳手架 #166）。
     規格拆出的一塊沒勾自己那一塊也不是。派工退回實作站，見 autopilot_unticked（腳手架 #173）。
-    隊列裡的 CI 被取消也不是。派工自己重排，見 queue_kick（腳手架 #168）。"""
+    隊列裡的 CI 被取消也不是。派工自己重排，見 queue_kick（腳手架 #168）。
+    隊列裡的 CI 紅了也不是。派工退回實作站，見 queue_red（腳手架 #222）。"""
     outcomes = outcomes if outcomes is not None else {}
     held = outcomes.setdefault(AUTOPILOT_KEY, {})
     done = subprocess.run(
@@ -2715,7 +2869,7 @@ def autopilot_merge(factory: Path, ap, number: int, outcomes=None):
                 return "wait", f"{head} 排進過 merge queue，讀不到它還在不在"
             if pr_state(factory, number) == "MERGED":
                 return "merged", f"{m.group(1)} × {m.group(2)}"
-            return queue_kick(factory, outcomes, held, number, pr, head)
+            return queue_kick(factory, outcomes, held, number, d)
         # 時間在送之前記：merge group 的 CI 可能比這裡的下一行先建出來。queue_kick 只看這之後的。
         asked = datetime.now(timezone.utc)
         err = enqueue(factory, pr)
@@ -3008,15 +3162,19 @@ def finish(factory: Path, conf, state, outcomes, job, prefix):
     # 先改回關卡標籤再判往前了沒：主迴圈下一次排任務就會照標籤放行。
     unclear = guard_gate_labels(factory, conf, number, gate_labels, prefix)
     sent_back = False
+    now, counted = "", True
     if hit_limit(code, tail):
         # 用量上限發生在任何副作用之前。撤掉簽名，下一輪重派。
         result = "limit"
+        counted = False
         with WRITE_LOCK:
+            uncount_start(outcomes, key)
             state.pop(key, None)
             save_state(factory, state)
         print(f"{prefix}       撞到用量上限。撤掉簽名，冷卻之後重派")
     elif code < 0 or code in KILLED_CODES or (code and skill in container_skills(conf) and docker_down(conf)):
         # 從外面被砍掉，或關機時 Docker 比派工先死。工人沒有錯，不記成失敗（腳手架 #203）。
+        counted = False
         result = cut_off(factory, state, outcomes, key, skill, sig, tail)
         print(f"{prefix}       工人跑到一半被砍掉了（結束碼 {code}）。"
               + ("放回隊列" if result == "cut" else f"連續 {CUT_MAX} 次，停下來等人看"))
@@ -3118,6 +3276,14 @@ def finish(factory: Path, conf, state, outcomes, job, prefix):
     if result not in ("limit", "cut"):
         collect_feedback(factory, skill, number, result, code, tail, blocked)
     with WRITE_LOCK:
+        stations = (outcomes.get(STATION_KEY) or {}).get(key) or {}
+        if now is None:
+            # 任務關了，次數用不到了。
+            (outcomes.get(STATION_KEY) or {}).pop(key, None)
+        elif counted:
+            for rows in stations.values():
+                if rows and "result" not in rows[-1]:
+                    rows[-1]["result"] = result
         outcomes[key] = {"signature": sig, "skill": skill, "result": result,
                          "exit": code, "blocked": len(blocked), "started": started, "at": at}
         if result in ("limit", "cut"):
@@ -3570,6 +3736,12 @@ def one_round(factory: Path, conf, action, jobs, state, outcomes, worker, ap=Non
             else:
                 print(f"#{number:<5} {label:22} 已經派過了，跳過。{skill}")
             continue
+        station = station_of(skill, spec)
+        if len(station_starts(outcomes, key, station)) >= station_max(conf):
+            print(f"#{number:<5} {label:22} 不派工。在 {station} 起過 {station_max(conf)} 次了，換成 {STOPPED_LABEL} 等廠主")
+            if action == "run":
+                station_full(factory, state, outcomes, number, label, station, station_max(conf))
+            continue
         if action == "run":
             if skill in PARALLEL_OK:
                 if sum(1 for j in running.values() if j[1] in PARALLEL_OK) >= parallel:
@@ -3646,8 +3818,11 @@ def one_round(factory: Path, conf, action, jobs, state, outcomes, worker, ap=Non
             edit_labels(factory, number, remove=[reviewed_label(factory)])
         # 起工人之前先記，不是之後。起到一半掛掉也不會被派第二次 ——
         # 開 PR、貼評論、部署都有副作用。見 docs/factory.md 5.5.4。
-        state[key] = sig
-        save_state(factory, state)
+        with WRITE_LOCK:
+            count_start(outcomes, key, station, skill)
+            save_json(factory, OUTCOME_FILE, outcomes)
+            state[key] = sig
+            save_state(factory, state)
         job = (number, skill, sig, argv, cwd, tree, rework, labels)
         # 撞到用量上限的話，主迴圈不再叫這裡，上面的冷卻檢查也擋得住下一次 run。
         future = pool.submit(finish, factory, conf, state, outcomes, job, f"#{number} │ ")
