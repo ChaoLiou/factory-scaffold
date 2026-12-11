@@ -321,10 +321,11 @@ def github_budget(factory: Path, conf, quota="讀"):
     return None
 
 
-# 每一次排任務記一行的本機紀錄（腳手架 #199）。控制台畫時間軸用：額度怎麼變、什麼時候停派、為什麼。
+# 每一次排任務記一行的本機紀錄（腳手架 #199）。控制台畫時間軸用：額度怎麼變、什麼時候停派、為什麼，
+# 還有這台機器多擠（腳手架 #207）。
 # 一行一個 JSON，只有數字與固定的幾種原因，不放任務內文。不進版本控制。
 ROUNDS_FILE = ".factory/dispatch-rounds.jsonl"
-# 留幾天。factory.json 的 dispatch.round_log_days 有給就蓋過它。一分鐘一行，30 天約 4 萬行、10 MB 以內。
+# 留幾天。factory.json 的 dispatch.round_log_days 有給就蓋過它。一分鐘一行，30 天約 4 萬行、20 MB 以內。
 ROUND_LOG_DAYS = 30
 # 停派的原因。固定這幾種，控制台照它分顏色。
 HALT_REASONS = {
@@ -336,10 +337,60 @@ HALT_REASONS = {
 }
 
 
+# 上一次量 CPU 時的累計值。兩次相減才是這段時間的平均，瞬間值跳動太大（腳手架 #207）。
+CPU_LAST = None
+# 兩次至少隔幾秒才算得準。這個行程的第一次沒有上一筆，就等這麼久量一次。
+CPU_MIN_SECONDS = 1.0
+
+
+def cpu_counters():
+    """開機到現在的累計：(時刻, 忙碌的 tick, 全部的 tick, 有工作在等 CPU 的微秒)。最後一格讀不到是 None。"""
+    with open("/proc/stat", encoding="ascii") as f:
+        # user nice system idle iowait irq softirq steal。後面的 guest 已經算在 user 裡。
+        ticks = [int(x) for x in f.readline().split()[1:9]]
+    waited = None
+    try:
+        with open("/proc/pressure/cpu", encoding="ascii") as f:
+            waited = int(f.readline().rsplit("total=", 1)[1])
+    except (OSError, ValueError, IndexError):
+        pass  # 有的核心沒開這一項
+    return time.monotonic(), sum(ticks) - ticks[3] - ticks[4], sum(ticks), waited
+
+
+def cpu_load():
+    """上一次量到現在，CPU 平均忙幾成、有幾成的時間有工作在等。0 到 1。讀不到回 None。"""
+    global CPU_LAST
+    try:
+        before = CPU_LAST or cpu_counters()
+        short = CPU_MIN_SECONDS - (time.monotonic() - before[0])
+        if short > 0:
+            time.sleep(short)
+        now = CPU_LAST = cpu_counters()
+    except (OSError, ValueError, IndexError):
+        return None
+    seconds, busy, total = (now[i] - before[i] for i in range(3))
+    if total <= 0:
+        return None
+    ratio = lambda x: round(min(1.0, max(0.0, x)), 3)
+    waited = None if now[3] is None or before[3] is None else ratio((now[3] - before[3]) / 1e6 / seconds)
+    return {"threads": os.cpu_count(), "busy": ratio(busy / total), "wait": waited, "seconds": round(seconds)}
+
+
+def memory_use():
+    """記憶體已用與總量，位元組。已用是總量減掉還能用的，快取不算已用。讀不到回 None。"""
+    try:
+        with open("/proc/meminfo", encoding="ascii") as f:
+            kb = {k: int(v.split()[0]) for k, v in (l.split(":", 1) for l in f)}
+        return {"used": (kb["MemTotal"] - kb["MemAvailable"]) * 1024, "total": kb["MemTotal"] * 1024}
+    except (OSError, ValueError, KeyError, IndexError):
+        return None
+
+
 def log_round(factory: Path, quota, running: int, started: int, halt=None):
     """記一行。寫不成不影響派工。"""
     assert halt is None or halt in HALT_REASONS, halt
-    line = {"at": now_utc(), "github": quota, "running": running, "started": started, "halt": halt}
+    line = {"at": now_utc(), "github": quota, "running": running, "started": started, "halt": halt,
+            "machine": {"cpu": cpu_load(), "memory": memory_use()}}
     try:
         with open(factory / ROUNDS_FILE, "a", encoding="utf-8") as f:
             f.write(json.dumps(line, ensure_ascii=False) + "\n")
