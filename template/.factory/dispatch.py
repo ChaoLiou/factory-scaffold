@@ -2127,6 +2127,8 @@ def nothing_to_see(factory: Path, outcomes, number: int, rule):
     if reviewed_head(factory, d.get("headRefOid") or "", risk, evidence, held) is None:
         return None, "沒有可操作的畫面，但風險說明或證據不是對現在的 head 寫的"
     checks = d.get("statusCheckRollup") or []
+    if any((c.get("conclusion") or "").upper() in CI_RED for c in checks):
+        return None, "沒有可操作的畫面，但 CI 紅了"
     if not checks or any((c.get("conclusion") or c.get("state") or "").upper() not in CI_OK for c in checks):
         return None, "沒有可操作的畫面，等 CI 全綠"
     ap = dict(rule["ap"])
@@ -2511,8 +2513,10 @@ def failed_lines(factory: Path, checks):
     return [l[:300] for l in lines[-CI_LOG_LINES:]]
 
 
-def autopilot_ci_red(factory: Path, outcomes, held, number: int, d, bad):
+def autopilot_ci_red(factory: Path, outcomes, held, number: int, d, bad, auto: bool = True):
     """PR 的 CI 紅了。那是實作站的事，不是要廠主判斷的事：比照衝突退回（腳手架 #166）。
+
+    auto 是 False 時，是關卡停在看證據的那一筆（腳手架 #233），留言不說 autopilot。
 
     跟衝突不同，不限規格拆出的子任務 —— CI 紅沒有「兩邊誰該讓」的問題。
     同一個 head 退回過一次還紅就停，計數跟衝突共用。flaky 不另外分辨：紅兩次就停，已經擋住重跑。"""
@@ -2524,15 +2528,45 @@ def autopilot_ci_red(factory: Path, outcomes, held, number: int, d, bad):
     lines = failed_lines(factory, d.get("statusCheckRollup") or [])
     log = ("```\n" + "\n".join(lines) + "\n```") if lines else \
         f"派工讀不到失敗的那幾行。自己跑 `gh pr checks {pr}`，找紅的那一個看 log。"
-    body = (f"## autopilot 退回實作：PR #{pr} 的 CI 紅了\n\n"
+    who, why = ("autopilot", "autopilot 開著，所以派工自己走回頭的箭頭，不停下來等廠主（腳手架 #166）。") if auto else \
+        ("派工", "關卡停在看證據，但 CI 紅了廠主也只能退回，所以派工自己走回頭的箭頭（腳手架 #233）。"
+                 "修好之後照樣停在看證據等廠主。")
+    body = (f"## {who}退回實作：PR #{pr} 的 CI 紅了\n\n"
             f"紅的：{'、'.join(bad)}。head 是 `{head[:7]}`。"
-            "autopilot 開著，所以派工自己走回頭的箭頭，不停下來等廠主（腳手架 #166）。\n\n"
+            f"{why}\n\n"
             f"失敗的那幾行：\n\n{log}\n\n"
             "實作站：在同一個 PR 分支上修到 CI 綠，推上去，換回 `fac-in-pr`。"
             "**範圍只有讓 CI 綠**：多半是 base 上別的改動讓這一塊的型別或測試資料過時。不加別的。"
             "**不要刪測試或放寬檢查讓它綠** —— 審查站會列出來，autopilot 也就不會替你合併。\n\n"
-            "審查站與驗證站會對新的 head 重跑。同一個 head 再紅一次，autopilot 就停下來等廠主。\n")
+            f"審查站與驗證站會對新的 head 重跑。同一個 head 再紅一次，{who}就停下來等廠主。\n")
     return send_to_implement(factory, outcomes, held, number, head, reason, body)
+
+
+def evidence_ci_red(factory: Path, outcomes, number: int):
+    """關卡停在看證據，而 PR 的 CI 紅了：退回實作站（腳手架 #233）。回 (結果, 理由)：reworked、stop，或 (None, "") 表示不是這種情況。
+
+    紅的 PR 合併不了，廠主在關卡上能做的也只有退回。停在那裡就是空關卡，而且派工印「等 CI 全綠」，看起來像在跑。
+    不分關卡怎麼設，跟 #219 同一條：退回不放行任何東西，修好之後照樣停在看證據。
+    只認 CI_RED。還在跑的是等；被取消、要人按的照舊停。同一個 head 退回過一次還紅就停，計數跟衝突、CI 紅共用。"""
+    done = subprocess.run(["gh", "pr", "view", f"task/{number}", "--json", "number,headRefOid,statusCheckRollup"],
+                          cwd=factory, capture_output=True, text=True)
+    if done.returncode != 0:
+        return None, ""
+    try:
+        d = json.loads(done.stdout)
+    except ValueError:
+        return None, ""
+    checks = d.get("statusCheckRollup") or []
+    for c in checks:
+        if (c.get("status") or "COMPLETED").upper() != "COMPLETED" or \
+                (c.get("state") or "").upper() in ("PENDING", "EXPECTED"):
+            return None, ""
+    if not any((c.get("conclusion") or "").upper() in CI_RED for c in checks):
+        return None, ""
+    bad = [c.get("name") or c.get("context") or "?" for c in checks
+           if (c.get("conclusion") or c.get("state") or "").upper() not in CI_OK]
+    held = outcomes.setdefault(AUTOPILOT_KEY, {})
+    return autopilot_ci_red(factory, outcomes, held, number, d, bad, auto=False)
 
 
 def autopilot_source(ap):
@@ -3617,6 +3651,13 @@ def one_round(factory: Path, conf, action, jobs, state, outcomes, worker, ap=Non
                 nothing_to_see(factory, outcomes, number, rule) if rule else (None, "")
             if said:
                 note = f"{said}。{note}"
+            if pr == "OPEN" and not passing and action == "run":
+                # 關卡停著，但 CI 紅了：廠主在那裡也只能退回（腳手架 #233）。
+                back, why = evidence_ci_red(factory, outcomes, number)
+                if back == "reworked":
+                    note = f"派工退回實作站：{why}。換成 fac-ready，下一次重排派它"
+                elif back:
+                    note = f"{why}。派工沒有退回，等你看。{note}"
             if passing:
                 if action != "run":
                     note = f"autopilot 會看能不能合併。{note}"
