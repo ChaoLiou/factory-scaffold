@@ -1,6 +1,6 @@
 {
   "declaration_version": 1,
-  "note": "人要介入的地方有哪幾格、四個套餐各停哪幾格。共用的，腳手架維護，派工與控制台都讀這一份。這座工廠自己的選擇不在這裡，在 factory.json 的 dispatch.gates：一格一個值，stop 是停下來等廠主，auto 是派工替他過。單一任務貼套餐的標籤蓋過它，子任務沿用主任務的。見腳手架的 docs/factory.md 5.5.7。",
+  "note": "人要介入的地方有哪幾格、四個模式各停哪幾格。共用的，腳手架維護，派工與控制台都讀這一份。這座工廠自己的選擇不在這裡，在 factory.json 的 dispatch.gates：一格一個值，stop 是停下來等廠主，auto 是派工替他過。單一任務貼模式的標籤蓋過它，子任務沿用主任務的。見腳手架的 docs/factory.md 5.5.7。",
   "gates": [
     { "id": "requirements", "name": "規格：需求與畫面" },
     { "id": "design", "name": "規格：技術設計" },
