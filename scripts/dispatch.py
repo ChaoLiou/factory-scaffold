@@ -67,7 +67,7 @@ LOCK_FILE = ".factory/dispatch-run.lock"
 CONTRACT_FILE = ".factory/contract.json"
 CHECKS_FILE = ".factory/checks.json"
 FACTORY_FILE = ".factory/factory.json"
-# 人要介入的五格與四個套餐（腳手架 #188）。共用的。這座工廠選了什麼在 factory.json 的 dispatch.gates。
+# 人要介入的五格與四個模式（腳手架 #188）。共用的。這座工廠選了什麼在 factory.json 的 dispatch.gates。
 GATES_FILE = ".factory/gates.json"
 GATE_IDS = ("requirements", "design", "tasks", "review", "verify")
 # 沒設過 dispatch.gates 的工廠照舊：規格三道與驗證停，審查不單獨停（廠主合併時一起看）。
@@ -2027,7 +2027,7 @@ def autopilot(conf):
 
 
 def gate_presets(factory: Path):
-    """套餐的標籤 → (名字, 五格)。讀不到回空的：那就沒有任何標籤蓋得過預設。"""
+    """模式的標籤 → (名字, 五格)。讀不到回空的：那就沒有任何標籤蓋得過預設。"""
     try:
         d = json.loads((factory / GATES_FILE).read_text(encoding="utf-8"))
         return {p["label"]: (p["name"], {g: p["gates"][g] for g in GATE_IDS}) for p in d["presets"]}
@@ -2068,8 +2068,8 @@ def labels_of(factory: Path, number: int):
 def gates_for(factory: Path, conf, ap, number: int, labels):
     """這一筆在五格上停不停（腳手架 #188）。回 {"gates": 五格, "ap": 派工替廠主過關卡時的依據}。
 
-    順序：任務自己的套餐標籤 → 主任務的 → factory.json 的 dispatch.gates → 舊的 dispatch.autopilot。
-    一筆帶兩個套餐標籤，每一格照嚴的。讀不到主任務就五格都停，這一輪不放行，下一輪再看。"""
+    順序：任務自己的模式標籤 → 主任務的 → factory.json 的 dispatch.gates → 舊的 dispatch.autopilot。
+    一筆帶兩個模式標籤，每一格照嚴的。讀不到主任務就五格都停，這一輪不放行，下一輪再看。"""
     presets = gate_presets(factory)
     at, names, seen = number, labels, set()
     while presets:
@@ -2077,7 +2077,7 @@ def gates_for(factory: Path, conf, ap, number: int, labels):
         if hit:
             gates = {g: "stop" if any(p[g] == "stop" for _, p in hit) else "auto" for g in GATE_IDS}
             where = "這一筆" if at == number else f"主任務 #{at}"
-            return {**gate_result(conf, gates, f"{where}的套餐標籤：{'、'.join(n for n, _ in hit)}"),
+            return {**gate_result(conf, gates, f"{where}的模式標籤：{'、'.join(n for n, _ in hit)}"),
                     "inherited": at != number}
         seen.add(at)
         at = parent_for_gates(factory, at)
@@ -2100,7 +2100,7 @@ def gates_for(factory: Path, conf, ap, number: int, labels):
 def nothing_to_see(factory: Path, outcomes, number: int, rule):
     """停在「看證據後合併」，而關卡上沒有東西可看：派工替廠主合併（腳手架 #220）。回 (合併的依據或 None, 說明)。
 
-    廠主在主任務貼 PM 的套餐是要看畫面，而沒有畫面的那幾塊也跟著停，證據只有一張首頁。那是空關卡。
+    廠主在主任務貼 PM 的模式是要看畫面，而沒有畫面的那幾塊也跟著停，證據只有一張首頁。那是空關卡。
     四件全部成立才放行，少一件就照舊停：停是從主任務沿用的、證據寫明整筆沒有可操作的畫面、
     好撤銷 × 小範圍、CI 全綠。廠主看過嚴重性之後確認的，2026-12-11。
 
@@ -2248,7 +2248,7 @@ def orphan_label(factory: Path, number: int):
 def gate_shift(factory: Path, conf, number: int, before, after):
     """關卡標籤從 before 變成 after，這一筆實際停的格是變多還是變少（腳手架 #211）。
 
-    比的是五格的結果，不是標籤的名字：貼一張套餐是收緊還是放鬆，看它蓋過的那一份預設。
+    比的是五格的結果，不是標籤的名字：貼一張模式標籤是收緊還是放鬆，看它蓋過的那一份預設。
     回 "keep" 是沒有任何一格放鬆；"looser" 是只有放鬆；"unclear" 是有鬆有緊，或讀不到主任務。"""
     if parent_for_gates(factory, number) is None:
         return "unclear"
@@ -2286,7 +2286,7 @@ def guard_gate_labels(factory: Path, conf, number: int, before, prefix=""):
     add, drop = was - now, (now & presets) - was
     shift = "keep"
     if add or drop:
-        # 比五格時只換套餐標籤。其他標籤用現在的，舊的 autopilot 範圍可能看它們。
+        # 比五格時只換模式標籤。其他標籤用現在的，舊的 autopilot 範圍可能看它們。
         shift = gate_shift(factory, fresh_conf(factory, conf), number, sorted((now - presets) | was), sorted(now))
         if shift == "keep":
             print(f"{prefix}       工人跑的時候關卡標籤變了，沒有變鬆。留著，下一次重排照它")
@@ -2330,8 +2330,8 @@ def gate_hold(factory: Path, state, number: int, note: str, prefix=""):
             with WRITE_LOCK:
                 state[str(number)] = STOPPED_LABEL
                 save_state(factory, state)
-    how = (f"任務換成了 `{STOPPED_LABEL}`。要停在哪就貼那張套餐，然後把標籤換回 `{back}`。" if back
-           else "要停在哪就貼那張套餐，再讓任務往下走。")
+    how = (f"任務換成了 `{STOPPED_LABEL}`。要停在哪就貼那個模式的標籤，然後把標籤換回 `{back}`。" if back
+           else "要停在哪就貼那個模式的標籤，再讓任務往下走。")
     print(f"{prefix}       分不出關卡是收緊還是放鬆。" + (f"換成 {STOPPED_LABEL}，等廠主" if back else "留言等廠主"))
     subprocess.run(
         ["gh", "issue", "comment", str(number), "--body",
@@ -2904,8 +2904,8 @@ def autopilot_merge(factory: Path, ap, number: int, outcomes=None):
             f"| | |\n|---|---|\n| 落在哪一格 | {cell} |\n| CI | 全綠 |\n"
             f"| 證據 | {seen_note} |\n{basis_rows(ap)}\n"
             "這一筆沒有人在驗證關卡上看過。"
-            + ("沒有畫面的子任務也要停下來看，開任務時在子任務自己貼套餐標籤。" if ap.get("no_screen") else
-               "要停下來看，把 factory.json 的 dispatch.gates.verify 改成 stop，或在任務上換一張套餐標籤。"
+            + ("沒有畫面的子任務也要停下來看，開任務時在子任務自己貼模式標籤。" if ap.get("no_screen") else
+               "要停下來看，把 factory.json 的 dispatch.gates.verify 改成 stop，或在任務上換一張模式標籤。"
                if ap.get("setting") else "要停掉 autopilot，把 factory.json 的 dispatch.autopilot.enabled 改成 false。"))
     tmp = factory / ".factory" / "tmp"
     tmp.mkdir(parents=True, exist_ok=True)
@@ -3402,7 +3402,7 @@ def main(argv):
     mine = (conf.get("dispatch") or {}).get("gates")
     if mine is not None:
         problem = gates_problem(mine)
-        print(f"關卡   {problem}。五格都停" if problem else f"關卡   {gates_line(mine)}。單一任務的套餐標籤蓋過它")
+        print(f"關卡   {problem}。五格都停" if problem else f"關卡   {gates_line(mine)}。單一任務的模式標籤蓋過它")
     elif ap_problem:
         print(f"autopilot {ap_problem}")
     elif ap:
