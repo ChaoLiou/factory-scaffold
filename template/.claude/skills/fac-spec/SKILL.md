@@ -21,6 +21,7 @@ description: 規格站。把一筆複雜任務寫成功能層級規格：require
 | `SPEC.md` | 不變量、核心能力、不做的事 |
 | `docs/tech-spec.md` | 架構規則與目前的形狀 |
 | `.factory/security.md` 第 3 節 | 碰資料之前 |
+| `docs/owner-leanings.md` | **要提推薦的時候才讀。** 廠主以前怎麼選。用到哪一條，在推薦旁邊寫條號。檔案不在或是空的，當成沒有（腳手架 #227） |
 
 ### 0.1 上一輪斷在一半
 
